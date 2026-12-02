@@ -1,0 +1,253 @@
+# Native SQLite store Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Move articles, read/starred state and search from `localStorage`/IndexedDB/JavaScript into SQLite + FTS5 on desktop, without changing the UI or breaking the PWA and Android builds.
+
+**Architecture:** A new `ArticleRepo` facade has two implementations: `web.ts` (current IndexedDB + JS search, unchanged) and `native.ts` (Tauri commands over SQLite). Desktop uses native behind a local flag, migrates IndexedDB once, and keeps the same in-memory store shape until paging lands. Feed parsing and sanitising move to Rust on desktop in a later task; the web path keeps `rss-parser` + DOMPurify.
+
+**Tech Stack:** React + TypeScript + Vite, Vitest, Tauri 2, Rust, `rusqlite` (bundled) + SQLite FTS5, `feed-rs`, `ammonia`, `regex`, `sha2`, Playwright e2e.
+
+**Spec:** [`docs/superpowers/specs/2026-12-02-native-sqlite-store-design.md`](../specs/2026-12-02-native-sqlite-store-design.md)
+
+## Global Constraints
+
+- **PWA and Android keep the web backend.** Native storage is chosen only with `isDesktopApp()`; `isTauriApp()` alone is not enough.
+- **No data loss on migration.** IndexedDB is not deleted until a later release; a failed migration falls back to the web backend and shows a toast.
+- **No UI behaviour change in Tasks 1–3.** Same views, filters, search options, keyboard shortcuts, backups.
+- **Article ids stay `TEXT` and never change.** They are already `${feedId}-${hash}` and are referenced by read/starred state and backups.
+- **SQL is parameterised only.** No string interpolation of user data, feed content or search queries.
+- **Input limits:** `limit` 1–500, `offset` ≥ 0, query ≤ 1000 chars, import batches ≤ 100 articles.
+- **Every user-visible string** goes through `t()` in `src/lib/i18n.ts` with its Spanish entry.
+- **Commits:** one line, imperative, lowercase after the type (`feat: ...`, `fix: ...`, `chore: ...`).
+- **No version bump or release inside this plan.** Release after the soak described in Task 7.
+- **Do not modify `Git-clones/turbo-reader`.** It is a read-only reference.
+
+## Review Focus
+
+1. **Migration is all-or-nothing.** A crash or an IPC error mid-import must not leave the marker set or half the library missing. → Task 3 tests `aborted import keeps the web backend`.
+2. **Read/starred state survives refresh, pruning and backup restore.** → Task 2/3 tests; manual restart check.
+3. **Search semantics do not regress.** Default, `fullText: false`, `caseSensitive` and `regex` must match `articleMatches` today, including substring matches shorter than 3 characters. → Task 2 table-driven tests.
+4. **Refresh is idempotent.** Re-fetching the same feed inserts nothing and cannot duplicate articles. → Task 2 test `upsert twice keeps one row`.
+5. **Native parsing cannot introduce XSS or kill the renderer.** Hostile fixtures must lose `<script>`, `<iframe>`, `on*` and unknown elements before storage. → Task 4 fixture test.
+6. **The web build has no new native imports at startup.** Tauri modules are dynamically imported only when the native backend is selected.
+7. **WAL recovery.** Killing the app during a write must leave the database readable on the next launch. → Task 2 test `reopen after an uncheckpointed write`.
+
+---
+
+### Task 1: `ArticleRepo` facade and web adapter (no behaviour change)
+
+**Files:**
+- Create: `src/lib/repo/types.ts`, `src/lib/repo/web.ts`, `src/lib/repo/index.ts`
+- Create: `src/lib/repo/web.test.ts`
+- Modify: `src/store/store.ts` — hydration, `schedulePersist`, `refreshFeed`, `clearArticleCache`, `applyBackup`
+- Modify: `src/lib/storage.ts` — export `saveArticles` helpers as needed; no deletion yet
+
+**Interfaces:**
+- Produces:
+  - `interface ListQuery { feedIds?: string[]; filter?: 'all'|'unread'|'starred'; query?: string; search?: { caseSensitive: boolean; fullText: boolean; regex: boolean }; sort?: 'date-desc'|'date-asc'|'feed'; offset?: number; limit?: number; hideDuplicates?: boolean }`
+  - `interface ArticlePage { items: Article[]; total: number }`
+  - `interface ArticleRepo { readonly backend: 'web'|'native'; init(): Promise<void>; list(q: ListQuery): Promise<ArticlePage>; ids(q: ListQuery): Promise<string[]>; counts(): Promise<Record<string, { total: number; unread: number }>>; upsert(feedId: string, articles: Article[], mode: 'merge'|'replace'): Promise<void>; setRead(ids: string[], read: boolean): Promise<void>; setStarred(ids: string[], starred: boolean): Promise<void>; replaceReadIds(ids: Record<string, true>): Promise<void>; replaceStarredIds(ids: Record<string, true>): Promise<void>; removeFeed(feedId: string): Promise<void>; prune(feedId: string, keep: number): Promise<number>; exportAll(): Promise<Record<string, Article[]>>; importAll(data: Record<string, Article[]>): Promise<void>; clear(): Promise<void>; readIds(): Promise<Record<string, true>>; starredIds(): Promise<Record<string, true>>; getMeta(key: string): Promise<string | null>; setMeta(key: string, value: string): Promise<void>; stats(): Promise<{ articleCount: number; unread: number; starred: number; bytes: number }> }`
+  - `getArticleRepo(): Promise<ArticleRepo>` — returns `web` for now.
+- Consumes: `loadAllArticles`, `loadReadIds`, `loadStarredIds`, `saveArticles`, `saveReadIds`, `saveStarredIds`, `removeArticles`, `clearArticleCache`, `articleMatches` from `src/lib/search.ts`, `src/lib/storage.ts`.
+
+- [ ] **Step 1: Write failing tests** in `src/lib/repo/web.test.ts`, mocking `src/lib/storage` with an in-memory map (no `fake-indexeddb` dependency):
+  - `round-trips articles by feed` → `upsert('f1', [a1, a2], 'merge')`, `exportAll()` returns them; `upsert` with an updated `a1` replaces by id, not duplicates.
+  - `meta round-trips` → `setMeta('k','v')`, `getMeta('k')` returns `'v'`; unknown key returns `null`.
+  - `filters by read and starred` → `setRead(['a1'], true)` then `list({ filter:'unread' })` excludes it; `readIds()` returns `{ a1: true }`; `setStarred` mirrors.
+  - `searches with the current options` → default, `fullText:false`, `caseSensitive`, invalid regex (returns no matches, no throw).
+  - `sorts and pages` → `date-desc`/`date-asc`/`feed`; `offset`/`limit` with `total` still the full count.
+  - `prune keeps starred and the newest N` → 3 articles, `prune('f1', 1)` keeps the newest plus any starred older one; returns the deleted count.
+- [ ] **Step 2: Run and verify they fail** — `npx vitest run src/lib/repo/web.test.ts` → FAIL (module not found).
+- [ ] **Step 3: Implement `types.ts` and `web.ts`.** The web adapter owns read/star state: `init()` loads it from `loadReadIds()`/`loadStarredIds()`; `setRead`/`setStarred` update the in-memory sets and persist through `saveReadIds`/`saveStarredIds`; `list` filters from those sets. `list` reuses `articleMatches` for search and the same comparators as `selectArticles`; `upsert('merge')` dedupes by `id` in the existing array; `prune` sorts by `publishedAt` and keeps starred entries; `stats` counts loaded articles and uses `estimateUsage()`. `clear()` removes cached articles and keeps both read/star sets, matching the current Data panel. Keep `prune` best-effort on web (it changes the cached array and IndexedDB).
+- [ ] **Step 4: Switch the store to the facade.** Replace direct `loadAllArticles`/`saveArticles` calls in `store.ts` with `getArticleRepo()`; `hydrate()` calls `repo.init()`, then `repo.exportAll()`, `repo.readIds()`, `repo.starredIds()` and builds the same maps; `schedulePersist` persists the same feed set it does today (all feeds with hydrated articles); `clearArticleCache` calls `repo.clear()`. Read/star mutations call the repo and update the maps optimistically (`markRead`, `toggleStar`, `markAllRead`); remove the old direct `saveReadIds`/`saveStarredIds` calls from `schedulePersist` so the adapter is the only writer.
+- [ ] **Step 5: Run the full web suite** — `npm run typecheck && npm run test:unit && npm run build`. With the Vite dev server on `:5173`, `npm run test:e2e` → green (180 checks at the time of writing).
+- [ ] **Step 6: Commit** — `refactor: put article storage behind a repository facade`
+
+### Task 2: Rust SQLite module and Tauri commands
+
+**Files:**
+- Modify: `src-tauri/Cargo.toml` — add under `[target.'cfg(not(target_os = "android"))'.dependencies]`: `rusqlite = { version = "0.32", features = ["bundled"] }`, `chrono = { version = "0.4", features = ["serde"] }`, `sha2 = "0.10"`, `regex = "1"`
+- Create: `src-tauri/src/db.rs` — schema, migrations, `open`, `meta` helpers
+- Create: `src-tauri/src/store.rs` — commands and query layer
+- Modify: `src-tauri/src/lib.rs` — `#[cfg(desktop)] mod db; mod store;` and register the commands; manage `Db` state with `app.path().app_data_dir()`
+- Tests live in `#[cfg(test)] mod tests` inside `db.rs` and `store.rs` (unit tests can reach private helpers; do not add an integration-test crate)
+
+**Interfaces:**
+- Produces (camelCase JSON):
+  - `#[tauri::command] async fn store_init(db: State<'_, Db>) -> Result<(), String>`
+  - `store_list(db, query: ListQuery) -> Result<ArticlePage, String>`
+  - `store_ids(db, query: ListQuery) -> Result<Vec<String>, String>`
+  - `store_counts(db) -> Result<HashMap<String, FeedCount>, String>`
+  - `store_upsert(db, feed_id: String, articles: Vec<Article>, mode: String) -> Result<(), String>`
+  - `store_set_read(db, ids: Vec<String>, read: bool) -> Result<(), String>`
+  - `store_set_starred(db, ids: Vec<String>, starred: bool) -> Result<(), String>`
+  - `store_remove_feed(db, feed_id: String) -> Result<(), String>`
+  - `store_prune(db, feed_id: String, keep: i64) -> Result<usize, String>`
+  - `store_export_all(db) -> Result<HashMap<String, Vec<Article>>, String>`
+  - `store_read_ids(db) -> Result<Vec<String>, String>`
+  - `store_starred_ids(db) -> Result<Vec<String>, String>`
+  - `store_import_all(db, data: HashMap<String, Vec<Article>>) -> Result<(), String>`
+  - `store_clear(db, keep_state: bool) -> Result<(), String>`
+  - `store_meta_get(db, key: String) -> Result<Option<String>, String>`
+  - `store_meta_set(db, key: String, value: String) -> Result<(), String>`
+  - `store_stats(db) -> Result<StoreStats, String>`
+- `Db` holds `Arc<Mutex<Connection>>`; every command clones the `Arc` and uses `tauri::async_runtime::spawn_blocking`.
+- `store_counts` returns `feed_id -> { total, unread }` from `GROUP BY feed_id` over `(feed_id, read)`, never a per-feed scan.
+- `store_list` omits `searchText` from each item (search runs in SQL); `store_export_all` keeps it for backups.
+- Schema exactly as the spec: `articles` (TEXT id, explicit rowid primary key), four indexes, `articles_fts` external-content FTS5 with the `trigram` tokenizer and triggers, `meta`, `PRAGMA user_version = 1`.
+
+- [ ] **Step 1: Write failing Rust tests**:
+  - `creates_the_schema_once` → `open_in_memory`, `migrate` twice, `user_version = 1`, table and FTS exist.
+  - `upsert_twice_keeps_one_row` → same id twice updates title and count stays 1.
+  - `fts_finds_substrings_and_phrases` → insert rows including `trust` and `rust`; `MATCH 'rust'` returns both (trigram substring), `"sqlite wal"` returns the expected ids; a 2-character query falls back to `instr`.
+  - `ids_match_the_same_scope_as_list` → `store_ids` for a feed/filter/query returns exactly the paginated ids concatenated.
+  - `counts_group_by_feed_once` → two feeds, mixed read state; `total`/`unread` match, and the plan uses `idx_state_feed`.
+  - `case_sensitive_and_regex_filters` → `instr` and `regex` paths match the JS semantics on accented text.
+  - `prune_keeps_starred_and_newest` → same expectation as the web test.
+  - `dedupe_key_groups_syndicated_items` → two rows with the same normalised link share `dupe_key`.
+  - `set_read_keeps_starred_and_derives_feed` → `f00000001-aaaa1111` maps to `f00000001`, and setting read twice does not clear a star.
+  - `clear_cache_keeps_read_state` → mark an article read, `store_clear(keep_state: true)`, `store_read_ids` still contains it.
+  - `remove_feed_drops_articles_and_state` → deleting a feed removes its rows from both tables, leaving other feeds intact.
+  - `rejects_out_of_range_limits` → `limit = 0 / 10_000`, negative `offset` → error, not a panic.
+  - `reopen_after_an_uncheckpointed_write` → write, drop the connection without checkpoint, reopen and read the row.
+- [ ] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL (module not found).
+- [ ] **Step 3: Implement `db.rs`.** Open with the WAL pragmas from the spec; `migrate` is idempotent; set `journal_size_limit`; create `meta`. Keep SQL in constants, one per version, like Turbo's `db.rs`.
+- [ ] **Step 4: Implement `store.rs`.** `list` builds the WHERE clause from `feedIds`/`filter`/`query`, joins `article_state` for read/starred, applies options, then `ORDER BY` + `LIMIT/OFFSET`; `total` uses the same predicate without paging. `ids` reuses the predicate and returns ids only (no paging). `counts` groups by `feed_id` over the join. Quote each search term for FTS so user punctuation is not syntax; fall back to `instr` on a malformed query or a query shorter than 3 characters. `upsert` uses `INSERT ... ON CONFLICT(id) DO UPDATE` and computes `dupe_key` when the caller does not send one; `mode = replace` deletes the feed's rows first inside a transaction. `set_read`/`set_starred` upsert into `article_state`, preserving the other flag and deriving `feed_id` from the `f<8 hex>-<8 hex>` id (tested). `prune` deletes the retained-out article rows and their `article_state` rows, never starred ones. `clear(keep_state = true)` deletes articles but keeps state; `remove_feed` deletes both. `export_all` streams by feed. `import_all` runs in a transaction per batch. `read_ids`/`starred_ids` read from `article_state`. `meta_get`/`meta_set` back `meta`. Clamp limits before touching SQL.
+- [ ] **Step 5: Register commands** in `lib.rs` behind `#[cfg(desktop)]`; manage `Db` after creating the window. Mobile builds must not reference `rusqlite`.
+- [ ] **Step 6: Run** — `npm run check:desktop` (fmt, clippy `-D warnings`, tests) and `cargo build --manifest-path src-tauri/Cargo.toml`.
+- [ ] **Step 7: Commit** — `feat: add the sqlite article store to the desktop backend`
+
+### Task 3: Native adapter, one-time migration and rollback
+
+**Files:**
+- Create: `src/lib/repo/native.ts`, `src/lib/repo/migrate.ts`
+- Create: `src/lib/repo/native.test.ts`, `src/lib/repo/migrate.test.ts`
+- Modify: `src/lib/repo/index.ts` — select native when `isDesktopApp()` and the local flag allows it
+- Modify: `src/store/store.ts` — dirty feed tracking; per-mutation read/star writes
+- Modify: `src/lib/i18n.ts` — migration/fallback messages
+- Modify: `src/components/settings/DataPanel.tsx`, `src/components/settings/AboutPanel.tsx` — storage stats from `repo.stats()`
+- Modify: `src-tauri/src/lib.rs` — nothing else; commands already registered
+
+**Interfaces:**
+- Consumes: Task 2 commands, `loadAllArticles`, `loadReadIds`, `loadStarredIds`.
+- Produces:
+  - `getArticleRepo()` returns `native` on desktop unless `localStorage['rss-reader:store'] === 'web'`; `'native'` in that key or in `VITE_STORE_BACKEND` forces it for development builds.
+  - `migrateFromIndexedDb(repo): Promise<'skipped'|'migrated'>` — writes `meta.migrated_from_indexeddb` only after every batch succeeds.
+  - `store.ts` private `dirtyFeeds: Set<string>`; `flush()` clears it on success.- [ ] **Step 1: Write failing adapter tests** with `vi.mock('@tauri-apps/api/core')`:
+  - `maps camelCase arguments and replies` → `invoke` called with `store_list`, `{ query: { filter: 'unread', ... } }`; reply shape becomes `ArticlePage`.
+  - `native is only chosen on desktop` → mock `isDesktopApp()` false (web) and true (native); `rss-reader:store=web` always wins.
+  - `aborted import keeps the web backend` → first batch resolves, second rejects; marker absent, error surfaced, `getArticleRepo()` still returns web.
+  - `empty indexeddb marks migration anyway` → no articles, no `store_import_all` call, marker written once.
+  - `read and star are sent once per changed id` → `setRead(['a','b'], true)` produces one IPC call with both ids.
+- [ ] **Step 2: Run** — `npx vitest run src/lib/repo` → new tests FAIL.
+- [ ] **Step 3: Implement `native.ts`.** Dynamically import `invokeDesktop`; translate each method; `importAll` chunks into ≤100-article calls. On IPC failure throw a typed `NativeStoreError` with the Tauri message. No retries inside the adapter.
+- [ ] **Step 4: Implement migration.** Read all articles and state from IndexedDB/localStorage; batch 100 articles; call `store_import_all` per batch; then push read/star state in batches of 1000 through `repo.setRead`/`repo.setStarred`. On success `repo.setMeta('migrated_from_indexeddb', <schema version>)`; on failure leave IndexedDB untouched and rethrow. `store.ts` checks `repo.getMeta('migrated_from_indexeddb')` before running it. After two released versions, add a follow-up task to delete IndexedDB.
+- [ ] **Step 5: Wire the store.** `hydrate()` chooses the repo, runs migration when native, then `exportAll()`, `readIds()`, `starredIds()` and builds the same maps. This is transitional: Task 6 removes the full export at hydrate. `schedulePersist` only upserts dirty feeds. Read/star mutations call the repo directly (fire-and-forget with a toast on error) and update the maps optimistically. On migration failure: toast with `t('Using the previous article cache. Your library is safe.')` and fall back for this launch.
+- [ ] **Step 6: Verify contract without a desktop e2e** — `npm run typecheck`, `npm run test:unit`; mocked native tests cover serialization. On Windows: run the desktop dev build with `VITE_STORE_BACKEND=native` (Vite exposes it to the frontend), add feeds, read/star, restart, confirm rows in `%APPDATA%/<bundle-id>/rss-reader.sqlite3` with `sqlite3` or DB Browser.
+- [ ] **Step 7: Enable for desktop** by default in `getArticleRepo()`. Keep `rss-reader:store=web` documented in `README.md` (Troubleshooting) and in the spec.
+- [ ] **Step 8: Commit** — `feat: migrate the desktop article cache to sqlite`
+
+### Task 4: Parse and sanitise feeds in Rust on desktop
+
+**Files:**
+- Modify: `src-tauri/Cargo.toml` — add `feed-rs = "2"`, `ammonia = "4"` to the desktop deps; `url` already present
+- Create: `src-tauri/src/feed.rs` — `parse_feed`, `dupe_key`, `to_plain_text`, `normalise`
+- Modify: `src-tauri/src/fetch.rs` — add `fetch_and_parse(url, etag, last_modified, feed_id)` that fetches and parses in one command, so feed XML does not cross the IPC boundary
+- Modify: `src-tauri/src/lib.rs` — register `parse_feed` and `fetch_and_parse`
+- Modify: `src/lib/fetchFeed.ts` — native branch calls `parse_feed`; web branch unchanged
+- Create: `#[cfg(test)] mod tests` in `src-tauri/src/feed.rs`; read fixtures from `../public/fixtures/*.xml` via `CARGO_MANIFEST_DIR`
+- Modify: `src/lib/fetchFeed.test.ts` — assert the native branch is used on desktop
+
+**Interfaces:**
+- Produces: `parse_feed(xml: String, feed_id: String, base_url: Option<String>) -> Result<ParsedFeed, String>`, with `ParsedFeed { feed: FeedMeta, articles: Vec<Article> }` and `#[serde(rename_all = "camelCase")]`.
+- Produces: `fetch_and_parse(url: String, etag: Option<String>, last_modified: Option<String>, feed_id: String) -> Result<FetchParsed, String>`, where `FetchParsed { feed: FeedMeta, articles: Vec<Article>, etag: Option<String>, last_modified: Option<String>, final_url: String, not_modified: bool }`.
+- `Article` fields: `id`, `feedId`, `title`, `link`, `summary`, `contentHtml`, `searchText`, `author`, `publishedAt`, `thumbnail`, `youtubeId`, `audioUrl`, `audioType`.
+
+- [ ] **Step 1: Write failing parity tests.** Add a small RSS 2.0, an Atom and a JSON Feed fixture (or reuse `public/fixtures`); assert: guid precedence, date clamped to now, first image as thumbnail, audio enclosure, YouTube id, summary is plain text, `text` has no tags, relative URLs resolved. Add a hostile fixture with `<script>`, `<iframe>`, `<form>`, `onerror`, `<geolocation>`; assert none survive and `<p>`, `<img>`, `<a>` do.
+- [ ] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL.
+- [ ] **Step 3: Implement `feed.rs`.** Map `feed-rs` entries to `Article`; compute ids exactly like `articleId` in `src/lib/feedParser.ts`; compute `dupe_key` as SHA-256 of lowercased title + link with tracking params removed; build `searchText` and `summary` with the same rules; configure `ammonia` with the allowlist in `sanitize.ts` (`a, article, ... video, track`; attributes `href, src, srcset, ... aria-*`), `url_relative` against `base_url`, and forbidden `script/style/iframe/object/embed/form/input/button/noscript/template`. Use `ammonia` only on `content_html`; `text` is produced from it.
+- [ ] **Step 4: Wire the native fetch path.** In `fetchFeed.ts`, replace the desktop `fetch_feed` call with `fetch_and_parse`; a 304 keeps `notModified` and never enters the parser. Keep `fetchYouTubeChannelFeed`, Telegram and Reddit on the JS path because they produce non-XML sources.
+- [ ] **Step 5: Verify** — `cargo test --manifest-path src-tauri/Cargo.toml`, `npm run typecheck`, `npm run test:unit`; desktop manual check with a real feed that images, audio and relative links render.
+- [ ] **Step 6: Commit** — `feat: parse and sanitise feeds in rust on desktop`
+
+### Task 5: Retention, duplicate collapsing and indexed counts
+
+**Files:**
+- Modify: `src/types.ts` — `Feed.keepLimit?: number`; `Preferences.hideDuplicates?: boolean` (default `true`)
+- Modify: `src/components/EditFeedDialog.tsx` — keep-limit field (0 = unlimited)
+- Modify: `src/components/settings/PreferencesPanel.tsx` — "Hide duplicate articles"
+- Modify: `src/store/store.ts` — call `repo.prune` after each refresh; pass `hideDuplicates` to `list`/`selectArticles`
+- Modify: `src/lib/repo/*` and `src-tauri/src/store.rs` — use the `dupe_key` already in schema v1; add the collapsed query and confirm the index
+- Modify: `src/lib/portability/backup.ts` — export/import `keepLimit` and `hideDuplicates`
+- Modify: `src/lib/i18n.ts` — new strings
+
+**Interfaces:**
+- Consumes: Task 3 repo, Task 2 commands.
+- Produces: `prune(feedId, keep)` already in the facade; `Feed.keepLimit` persisted in feeds (`localStorage` on web, still there on desktop).
+
+- [ ] **Step 1: Write failing tests** for prune after refresh, duplicate collapsing (`same link, different tracking params` shows once), backup round-trip of the new fields, and the collapsed query using `idx_articles_dupe`.
+- [ ] **Step 2: Run** — `npx vitest run` and `cargo test` → new tests FAIL.
+- [ ] **Step 3: Implement** the `hideDuplicates` predicate (`NOT EXISTS` a newer row with the same key), the feed field, the preference, the strings and the backup fields. Never delete duplicates. No schema migration: `dupe_key` and its index were created in Task 2.
+- [ ] **Step 4: Verify** — `npm run check`; desktop manual: a feed with `keepLimit = 20` keeps 20 newest and all starred.
+- [ ] **Step 5: Commit** — `feat: add feed retention and duplicate collapsing`
+
+### Task 6: Paged list, counts and native search in the UI
+
+**Files:**
+- Modify: `src/hooks/useVisibleArticles.ts` — async page state, `loadMore`, abort stale queries
+- Create: `src/lib/repo/page.ts` — pure page/query-token helpers, so they can be tested without a React hook
+- Create: `src/lib/repo/page.test.ts`
+- Modify: `src/components/ArticleList.tsx` — back the existing "Load more" button with `offset/limit`
+- Modify: `src/store/store.ts` — native hydrate loads `counts()` instead of every article; `refreshFeed` upserts without an in-memory merge; keep `selectArticles`/`unreadCount` for the web backend only
+- Modify: `src/components/Sidebar.tsx` — unread counts from `feedCounts`
+- Modify: `src/components/ArticleOverlay.tsx`, `src/components/MarkReadMenu.tsx` — previous/next and "mark all visible" use `repo.ids(...)`, not the loaded page
+- Modify: `src/lib/repo/web.ts`, `src/lib/repo/native.ts` — identical page/id/count semantics
+- Modify: `src/lib/search.ts` — no change; still used by web
+
+**Interfaces:**
+- Consumes: `ArticleRepo.list`, `ArticleRepo.ids`, `ArticleRepo.counts`.
+- Produces:
+  - `useVisibleArticles(...)` returns `{ items, total, loading, hasMore, loadMore }`; page size 100; a new query resets the offset and cancels the in-flight one.
+  - `store.feedCounts: Record<string, { total: number; unread: number }>` refreshed after hydrate, refresh, read/star and prune.
+  - `MarkReadMenu` marks every id matching the current view (the old "all visible" meaning), not only the loaded page.
+
+- [ ] **Step 1: Write failing tests** in `src/lib/repo/page.test.ts` and extend `src/lib/repo/web.test.ts`: page boundaries (0–100, 100–200), `total` unchanged across pages, `ids` returns the same set as an unpaged `list`, `counts` groups by feed, query reset, stale response ignored, and the web adapter returning the same pages as the current selector.
+- [ ] **Step 2: Run** — `npx vitest run` → FAIL.
+- [ ] **Step 3: Implement.** Native hydrate stops calling `exportAll()` and fills `feedCounts`; it still calls `readIds()`/`starredIds()` so the UI keeps its O(1) flags. `refreshFeed` upserts new articles and refreshes counts from `repo.counts()`. `selectArticles`/`unreadCount` stay for web and tests. Debounce typing 150 ms; use a monotonically increasing request token. Keep the current empty state and "Load more" copy. `ArticleOverlay` loads the scoped id list once and asks the repo for the neighbouring article when the index crosses the loaded page.
+- [ ] **Step 4: Verify** — `npm run typecheck`, `npm run test:unit`, `npm run build`; with `npm run dev`, `npm run test:e2e` green plus one assertion that "Load more" appends without duplicates and that "mark all visible" marks articles beyond the first page.
+- [ ] **Step 5: Commit** — `feat: page, count and search articles through the storage backend`
+
+### Task 7: Backups, e2e split, performance record and release
+
+**Files:**
+- Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion
+- Modify: `src/components/settings/DataPanel.tsx` — sizes from `repo.stats()`; "clear cached articles" calls `repo.clear()`
+- Modify: `scripts/e2e.mjs` — split into `scripts/e2e/{core,feeds,reader,settings,backup}.mjs` with a shared harness; no behaviour change
+- Create: `scripts/e2e/native-store.md` — manual desktop checklist (migration, restart, kill during write, rollback flag)
+- Modify: `README.md`, `AGENTS.md`, `docs/RELEASING.md` — storage architecture, troubleshooting flag, test commands
+- Modify: `package.json` — `test:e2e` runs the split suites
+
+**Interfaces:**
+- Consumes: everything above.
+
+- [ ] **Step 1: Write the failing backup test** — export 6 000 cached articles for one feed through the native repo, import them into an empty repo, assert 5 000 kept and read/starred preserved for the kept ids.
+- [ ] **Step 2: Implement the backup/data paths**, then split the e2e script mechanically (same checks, same order) and keep `npm run test:e2e` as the single entry point.
+- [ ] **Step 3: Record performance** with 500 feeds and 20 000 articles on Windows: cold start, time to first list, search p95, Rust process RSS, database size. Put the numbers in the PR description and the release notes; do not fail CI on thresholds.
+- [ ] **Step 4: Full verification** — `npm run check`; `npm run test:e2e`; `npm run test:pwa`; `npm run build`; desktop manual checklist completed; APK still builds (`npm run android:build`, or CI).
+- [ ] **Step 5: Soak** one release with `rss-reader:store=web` available as the rollback. Only after no migration reports, add the IndexedDB deletion in a follow-up.
+- [ ] **Step 6: Release** — bump the four version files per `docs/RELEASING.md`, tag `vX.Y.Z`, and note the storage change in the release text.
+
+## Rollout
+
+1. Land Tasks 1–2 with the web backend still selected everywhere; no user-visible change.
+2. Land Task 3 behind `VITE_STORE_BACKEND=native` for one internal build; then flip the desktop default.
+3. Land Tasks 4–6 in separate releases; each one keeps the web/PWA path green.
+4. Keep `rss-reader:store=web` for at least one full release. Delete the IndexedDB copy only after that, in its own task.
+
+## Out of scope (track separately)
+
+- SQLite on Android and the PWA (needs a different storage strategy; IndexedDB stays).
+- tauri-driver e2e for the desktop build (the manual checklist stands in).
+- Porting rules, Telegram, Reddit or media extraction to Rust.
+- Sync, accounts, MCP server.
