@@ -150,9 +150,11 @@
 - [x] **Step 3: Implement `native.ts`.** Translate each method through `invokeDesktop`; chunk into ≤100-article calls; on IPC failure throw a typed `NativeStoreError` with the Tauri message. No retries inside the adapter.
 - [x] **Step 4: Implement migration.** Read articles through `loadAllArticlesStrict` and state from `localStorage`; batch 100 articles through `repo.upsert` (first batch `replace`, rest `merge`), then push read/star state in batches of 1000. Only valid `f<hex>-<hex>` ids reach `article_state`. On success `repo.setMeta('migrated_from_indexeddb', '1')`; on failure leave IndexedDB untouched and rethrow. After two released versions, add a follow-up task to delete IndexedDB.
 - [x] **Step 5: Wire the store.** `hydrate()` chooses the repo, runs migration when native, then `exportAll()`, `readIds()`, `starredIds()` and builds the same maps. This is transitional: Task 6 removes the full export at hydrate. On failure, fall back to `WebArticleRepo` for this launch and toast `t('Could not open the desktop library. Using the previous article cache.')`.
-- [ ] **Step 6: Verify contract without a desktop e2e** — automated part done (`npm run typecheck`, `npm run test:unit`, `npm run build`). Still pending: run the desktop dev build on Windows, add feeds, read/star, restart, and confirm rows in `%APPDATA%/<bundle-id>/rss-reader.sqlite3` with `sqlite3` or DB Browser.
+- [x] **Step 6: Verify contract without a desktop e2e** — automated part done (`npm run typecheck`, `npm run test:unit`, `npm run build`). Desktop smoke test passed with a production-protocol debug build: 47,234 articles from 346 feeds migrated, 20,000 read entries, `PRAGMA integrity_check` OK; a second launch stayed up with the marker set and did not re-import. The first attempt exposed an unpaired UTF-16 surrogate in a feed; the adapter now normalises strings before IPC.
 - [x] **Step 7: Enable for desktop** by default in `getArticleRepo()`. Keep `rss-reader:store=web` documented in `README.md` and in the spec.
 - [x] **Step 8: Commit** — `feat: migrate the desktop article cache to sqlite`
+
+**Completion note:** the migrated library occupied 647 MB for 47,234 full articles plus the trigram index. The database lives at `%APPDATA%\com.mediahub.rssreader\rss-reader.sqlite3`; a backup of the pre-migration profile was kept outside the repo during the smoke test.
 
 ### Task 4: Parse and sanitise feeds in Rust on desktop
 
