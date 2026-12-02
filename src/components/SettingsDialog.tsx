@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { estimateUsage } from '../lib/storage';
+import { getArticleRepo } from '../lib/repo';
 import { useStore } from '../hooks/useStore';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
@@ -54,9 +55,25 @@ export function SettingsDialog({
   initialManageTab,
 }: SettingsDialogProps) {
   useStore(); // language changes must re-render the nav labels
-  const [usage] = useState(() => estimateUsage());
+  const [usage, setUsage] = useState(() => estimateUsage());
   const [section, setSection] = useState<SettingsSection>('preferences');
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void getArticleRepo()
+      .then((repo) => repo.stats())
+      .then((stats) => {
+        if (alive) setUsage((previous) => ({ ...previous, used: stats.bytes }));
+      })
+      .catch(() => {
+        /* the localStorage estimate remains */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open && initialSection) setSection(initialSection);
