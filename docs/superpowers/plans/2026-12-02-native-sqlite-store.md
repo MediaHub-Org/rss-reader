@@ -194,11 +194,13 @@
 - Consumes: Task 3 repo, Task 2 commands.
 - Produces: `prune(feedId, keep)` already in the facade; `Feed.keepLimit` persisted in feeds (`localStorage` on web, still there on desktop).
 
-- [ ] **Step 1: Write failing tests** for prune after refresh, duplicate collapsing (`same link, different tracking params` shows once), backup round-trip of the new fields, and the collapsed query using `idx_articles_dupe`.
-- [ ] **Step 2: Run** — `npx vitest run` and `cargo test` → new tests FAIL.
-- [ ] **Step 3: Implement** the `hideDuplicates` predicate (`NOT EXISTS` a newer row with the same key), the feed field, the preference, the strings and the backup fields. Never delete duplicates. No schema migration: `dupe_key` and its index were created in Task 2.
-- [ ] **Step 4: Verify** — `npm run check`; desktop manual: a feed with `keepLimit = 20` keeps 20 newest and all starred.
-- [ ] **Step 5: Commit** — `feat: add feed retention and duplicate collapsing`
+- [x] **Step 1: Write failing tests** for prune after refresh, duplicate collapsing (`same link, different tracking params` shows once), backup round-trip of the new fields, and the collapsed query using `idx_articles_dupe`.
+- [x] **Step 2: Run** — `npx vitest run` and `cargo test` → new tests FAIL.
+- [x] **Step 3: Implement** the `hideDuplicates` predicate (`NOT EXISTS` a newer row with the same key), the feed field, the preference, the strings and the backup fields. Never delete duplicates. No schema migration: `dupe_key` and its index were created in Task 2. The in-memory selector and the web adapter collapse by the same title + normalised-link key; retention runs after refresh, restore and a limit edit, and starred items are kept.
+- [x] **Step 4: Verify** — `npm run check` (185 tests), `cargo test` (35 tests), `npm run build`, e2e 180/180 with the new edit-feed assertion. Rust and web tests cover `keepLimit`; the desktop UI was not driven manually for retention.
+- [x] **Step 5: Commit** — `feat: add feed retention and duplicate collapsing`
+
+**Completion note:** `hideDuplicates` defaults to `true`. Existing profiles get it through `DEFAULT_PREFERENCES`; the full JSON backup now round-trips it and `Feed.keepLimit`, while OPML stays standard.
 
 ### Task 6: Paged list, counts and native search in the UI
 

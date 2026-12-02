@@ -92,7 +92,9 @@ automatically. Organize with A–Z folders/groups, resize the sidebar, collapse 
 bulk-select sources or groups in Settings for move/merge/delete. Sources includes an
 import action when the device has no subscriptions yet. Feed failures back off
 from 5 minutes to 6 hours; manual refresh retries immediately. ETag/Last-Modified
-validators keep unchanged feeds on a 304.
+validators keep unchanged feeds on a 304. Edit a source to retain only its newest N
+articles (starred articles are never removed); Preferences can hide the same story
+when it arrives through several feeds.
 
 **Telegram and Reddit.** Subscribed `t.me/<channel>` sources are read from the public
 channel preview page and converted into articles; up to three older preview pages are
