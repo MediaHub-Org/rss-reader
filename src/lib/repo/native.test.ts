@@ -78,6 +78,23 @@ describe('NativeArticleRepo', () => {
     });
   });
 
+  it('exports the library in pages instead of one IPC payload', async () => {
+    desktop.invokeDesktop.mockImplementation(async (command: string, args: any) => {
+      if (command !== 'store_list') throw new Error(command);
+      const offset = args.query.offset ?? 0;
+      const limit = args.query.limit ?? 0;
+      const items = Array.from({ length: Math.max(0, Math.min(limit, 1200 - offset)) }, (_, index) =>
+        article(`f1-${offset + index}`)
+      );
+      return { items, total: 1200 };
+    });
+
+    const data = await new NativeArticleRepo().exportAll();
+
+    expect(data.f1).toHaveLength(1200);
+    expect(desktop.invokeDesktop).toHaveBeenCalledTimes(3);
+  });
+
   it('maps read/star maps to the command shapes', async () => {
     desktop.invokeDesktop.mockResolvedValueOnce(['f1-a', 'f1-b']);
     expect(await new NativeArticleRepo().readIds()).toEqual({ 'f1-a': true, 'f1-b': true });

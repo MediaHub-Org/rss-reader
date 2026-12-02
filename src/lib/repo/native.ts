@@ -10,6 +10,8 @@ import type { Article } from '../../types';
 
 /** Articles sent per IPC call; keeps large libraries from one huge payload. */
 const BATCH = 100;
+/** Backup export page size; full articles without the search index text. */
+const EXPORT_PAGE = 500;
 
 /**
  * A feed can carry an unpaired UTF-16 surrogate. The browser keeps it, but the
@@ -141,10 +143,21 @@ export class NativeArticleRepo implements ArticleRepo {
     return call<number>('store_prune', { feedId, keep });
   }
 
-  exportAll(): Promise<Record<string, Article[]>> {
-    return call<Record<string, Article[]>>('store_export_all');
+  async exportAll(): Promise<Record<string, Article[]>> {
+    const out: Record<string, Article[]> = {};
+    let offset = 0;
+    for (;;) {
+      const page = await call<ArticlePage>('store_list', {
+        query: { offset, limit: EXPORT_PAGE, sort: 'date-desc' },
+      });
+      for (const article of page.items) {
+        (out[article.feedId] ??= []).push(article);
+      }
+      offset += page.items.length;
+      if (!page.items.length || offset >= page.total) break;
+    }
+    return out;
   }
-
   async importAll(data: Record<string, Article[]>): Promise<void> {
     for (const [feedId, articles] of Object.entries(data)) {
       await this.upsert(feedId, articles, 'replace');
