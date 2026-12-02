@@ -263,6 +263,7 @@ pub fn run() {
         backups::delete_auto_backup
     ]);
 
+    #[allow(unused_mut)]
     let mut builder = builder.setup(|app| {
         app.manage(DesktopState {
             close_to_tray: AtomicBool::new(false),
