@@ -26,23 +26,17 @@ import { clampFutureDates } from '../lib/articleDates';
 import { plural, resolveLocale, setLocale, t } from '../lib/i18n';
 import { applyRulesToArticles, idMap } from '../lib/rules';
 import { normalizeFeedUrl } from '../lib/url';
+import { getArticleRepo } from '../lib/repo';
+import type { ArticleRepo } from '../lib/repo/types';
 import {
   loadFeeds,
   loadFolders,
   loadPreferences,
-  loadReadIds,
   loadRules,
-  loadStarredIds,
   saveFeeds,
   saveFolders,
   savePreferences,
-  saveReadIds,
   saveRules,
-  saveStarredIds,
-  saveArticles,
-  loadAllArticles,
-  removeArticles,
-  clearArticleCache,
 } from '../lib/storage';
 
 const HYDRATED_ARTICLE_LIMIT = 500;
@@ -92,6 +86,8 @@ export class Store {
   private hydrationStarted = false;
   /** Feed ids with a request in flight, to avoid duplicate refreshes. */
   private refreshing = new Set<string>();
+  /** Article/read/star persistence. Set once hydration has picked a backend. */
+  private repo: ArticleRepo | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -111,13 +107,16 @@ export class Store {
       this.persistTimer = null;
       saveFeeds(this.state.feeds);
       saveFolders(this.state.folders);
-      saveReadIds(this.state.readIds);
-      saveStarredIds(this.state.starredIds);
       saveRules(this.state.rules);
       savePreferences(this.state.prefs);
-      void Promise.all(
-        Object.entries(this.state.articles).map(([feedId, articles]) => saveArticles(feedId, articles))
-      );
+      const repo = this.repo;
+      if (repo) {
+        void Promise.all(
+          Object.entries(this.state.articles).map(([feedId, articles]) =>
+            repo.upsert(feedId, articles, 'replace')
+          )
+        );
+      }
     }, 400);
   }
 
@@ -185,14 +184,21 @@ export class Store {
     const prefs = loadPreferences();
     const feeds = loadFeeds();
     const folders = loadFolders();
-    const readIds = loadReadIds();
-    const starredIds = loadStarredIds();
     const rules = loadRules();
+
+    const repo = await getArticleRepo();
+    this.repo = repo;
+    await repo.init();
+
+    const [cached, readIds, starredIds] = await Promise.all([
+      repo.exportAll(),
+      repo.readIds(),
+      repo.starredIds(),
+    ]);
 
     this.update({ prefs, feeds, folders, readIds, starredIds, rules });
     this.applyPreferences(prefs);
 
-    const cached = await loadAllArticles();
     const known = new Set(feeds.map((f) => f.id));
     const articles: Record<string, Article[]> = {};
     const repaired: Array<[string, Article[]]> = [];
@@ -204,7 +210,7 @@ export class Store {
       articles[feedId] = normalized;
     }
     if (repaired.length) {
-      void Promise.all(repaired.map(([feedId, list]) => saveArticles(feedId, list)));
+      void Promise.all(repaired.map(([feedId, list]) => repo.upsert(feedId, list, 'replace')));
     }
 
     const feedState: Record<string, FeedState> = {};
@@ -300,7 +306,7 @@ export class Store {
       });
       if (finalUrl !== url) this.trackAlternate(url, finalUrl);
       this.schedulePersist();
-      void saveArticles(feedId, parsed.articles);
+      void this.repo?.upsert(feedId, parsed.articles, 'replace');
       return { ok: true, message: t('Subscribed to “{name}”', { name: feed.title }) };
     } catch (err) {
       const message =
@@ -424,7 +430,7 @@ export class Store {
             : f
         ),
       });
-      void saveArticles(feedId, truncated);
+      void this.repo?.upsert(feedId, truncated, 'replace');
       this.schedulePersist();
       if (options.notify && added > 0) {
         queueNewArticles({
@@ -530,7 +536,7 @@ export class Store {
     for (const id of toRemove) {
       delete articles[id];
       delete feedState[id];
-      void removeArticles(id);
+      void this.repo?.removeFeed(id);
     }
 
     const removedStarred = Object.keys(starred).length !== Object.keys(this.state.starredIds).length;
@@ -721,7 +727,7 @@ export class Store {
       },
     });
     this.schedulePersist();
-    void removeArticles(feedId);
+    void this.repo?.removeFeed(feedId);
     this.notify('success', t('Feed updated — reloading…'));
     await this.refreshFeed(feedId, { force: true, notify: true });
     return { ok: true };
@@ -1098,7 +1104,7 @@ export class Store {
     const merged = { ...this.state.readIds, ...readIds };
     const count = Object.keys(readIds).length;
     this.update({ readIds: merged });
-    saveReadIds(merged);
+    void this.repo?.setRead(Object.keys(readIds), true);
     return count;
   }
 
@@ -1106,7 +1112,7 @@ export class Store {
   replaceReadIds(readIds: Record<string, true>): number {
     const next = { ...readIds };
     this.update({ readIds: next });
-    saveReadIds(next);
+    void this.repo?.replaceReadIds(next);
     return Object.keys(next).length;
   }
 
@@ -1120,7 +1126,7 @@ export class Store {
       else delete next[id];
     }
     this.update({ starredIds: next });
-    this.schedulePersist();
+    void this.repo?.setStarred(articleIds, starred);
   }
 
   toggleStar(articleId: string): void {
@@ -1130,14 +1136,14 @@ export class Store {
   mergeStarredIds(starredIds: Record<string, true>): number {
     const merged = { ...this.state.starredIds, ...starredIds };
     this.update({ starredIds: merged });
-    saveStarredIds(merged);
+    void this.repo?.setStarred(Object.keys(starredIds), true);
     return Object.keys(starredIds).length;
   }
 
   replaceStarredIds(starredIds: Record<string, true>): number {
     const next = { ...starredIds };
     this.update({ starredIds: next });
-    saveStarredIds(next);
+    void this.repo?.replaceStarredIds(next);
     return Object.keys(next).length;
   }
 
@@ -1199,7 +1205,8 @@ export class Store {
 
     if (changed) {
       this.update({ readIds, starredIds });
-      this.schedulePersist();
+      void this.repo?.setRead(applied.readIds, true);
+      void this.repo?.setStarred(applied.starredIds, true);
     }
     return changed;
   }
@@ -1215,7 +1222,7 @@ export class Store {
     incoming: Record<string, Article[]>,
     options: { replace?: boolean } = {}
   ): Promise<number> {
-    if (options.replace) await clearArticleCache();
+    if (options.replace) await this.repo?.clear();
 
     const knownFeeds = new Set(this.state.feeds.map((feed) => feed.id));
     const visible: Record<string, Article[]> = {};
@@ -1233,7 +1240,7 @@ export class Store {
 
       total += clean.length;
       visible[feedId] = clean.slice(0, HYDRATED_ARTICLE_LIMIT);
-      await saveArticles(feedId, clean);
+      await this.repo?.upsert(feedId, clean, 'replace');
     }
 
     if (!total) {
@@ -1262,6 +1269,19 @@ export class Store {
 
   /* ------------------------------ read status ----------------------------- */
 
+  /**
+   * Drop the cached articles (Data → Clear cache). Read/starred state is kept,
+   * because clearing a cache must not lose what you have already read.
+   */
+  async clearCachedArticles(): Promise<void> {
+    await this.repo?.clear();
+    const feedState: Record<string, FeedState> = {};
+    for (const feed of this.state.feeds) {
+      feedState[feed.id] = { status: 'idle', articleCount: 0 };
+    }
+    this.update({ articles: {}, feedState });
+  }
+
   setRead(articleIds: string[], read: boolean): void {
     if (!articleIds.length) return;
     const next = { ...this.state.readIds };
@@ -1270,7 +1290,7 @@ export class Store {
       else delete next[id];
     }
     this.update({ readIds: next });
-    this.schedulePersist();
+    void this.repo?.setRead(articleIds, read);
   }
 
   toggleRead(articleId: string): void {

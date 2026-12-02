@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { store } from '../../store/store';
-import { clearArticleCache } from '../../lib/storage';
 import { formatBytes } from '../../lib/format';
 import { Icon } from '../Icon';
 import { t } from '../../lib/i18n';
@@ -25,7 +24,7 @@ export function DataPanel({
 
   const clearCache = async () => {
     setClearing(true);
-    await clearArticleCache();
+    await store.clearCachedArticles();
     setClearing(false);
     store.notify('success', t('Article cache cleared'));
   };
