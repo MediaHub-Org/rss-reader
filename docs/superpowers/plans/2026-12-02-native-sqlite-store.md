@@ -128,29 +128,31 @@
 - Create: `src/lib/repo/native.ts`, `src/lib/repo/migrate.ts`
 - Create: `src/lib/repo/native.test.ts`, `src/lib/repo/migrate.test.ts`
 - Modify: `src/lib/repo/index.ts` — select native when `isDesktopApp()` and the local flag allows it
-- Modify: `src/store/store.ts` — dirty feed tracking; per-mutation read/star writes
+- Modify: `src/store/store.ts` — explicit article writes; keep read/star mirrored to `localStorage` for the rollback path
 - Modify: `src/lib/i18n.ts` — migration/fallback messages
-- Modify: `src/components/settings/DataPanel.tsx`, `src/components/settings/AboutPanel.tsx` — storage stats from `repo.stats()`
+- Modify: `src/lib/storage.ts` — strict `loadAllArticles` so an unavailable IndexedDB never marks the migration complete
 - Modify: `src-tauri/src/lib.rs` — nothing else; commands already registered
 
 **Interfaces:**
-- Consumes: Task 2 commands, `loadAllArticles`, `loadReadIds`, `loadStarredIds`.
+- Consumes: Task 2 commands, `loadAllArticlesStrict`, `loadReadIds`, `loadStarredIds`.
 - Produces:
   - `getArticleRepo()` returns `native` on desktop unless `localStorage['rss-reader:store'] === 'web'`; `'native'` in that key or in `VITE_STORE_BACKEND` forces it for development builds.
   - `migrateFromIndexedDb(repo): Promise<'skipped'|'migrated'>` — writes `meta.migrated_from_indexeddb` only after every batch succeeds.
-  - `store.ts` private `dirtyFeeds: Set<string>`; `flush()` clears it on success.- [ ] **Step 1: Write failing adapter tests** with `vi.mock('@tauri-apps/api/core')`:
+  - The store writes articles explicitly after every mutation (add, refresh, restore, remove, clear) and mirrors read/star to `localStorage` so the web fallback opens with current state.
+
+- [x] **Step 1: Write failing adapter tests** with `vi.mock('../desktop')`:
   - `maps camelCase arguments and replies` → `invoke` called with `store_list`, `{ query: { filter: 'unread', ... } }`; reply shape becomes `ArticlePage`.
   - `native is only chosen on desktop` → mock `isDesktopApp()` false (web) and true (native); `rss-reader:store=web` always wins.
-  - `aborted import keeps the web backend` → first batch resolves, second rejects; marker absent, error surfaced, `getArticleRepo()` still returns web.
-  - `empty indexeddb marks migration anyway` → no articles, no `store_import_all` call, marker written once.
+  - `aborted import keeps the web backend` → first batch resolves, second rejects; marker absent, error surfaced.
+  - `empty indexeddb marks migration anyway` → no articles, no upsert call, marker written once.
   - `read and star are sent once per changed id` → `setRead(['a','b'], true)` produces one IPC call with both ids.
-- [ ] **Step 2: Run** — `npx vitest run src/lib/repo` → new tests FAIL.
-- [ ] **Step 3: Implement `native.ts`.** Dynamically import `invokeDesktop`; translate each method; `importAll` chunks into ≤100-article calls. On IPC failure throw a typed `NativeStoreError` with the Tauri message. No retries inside the adapter.
-- [ ] **Step 4: Implement migration.** Read all articles and state from IndexedDB/localStorage; batch 100 articles; call `store_import_all` per batch; then push read/star state in batches of 1000 through `repo.setRead`/`repo.setStarred`. On success `repo.setMeta('migrated_from_indexeddb', <schema version>)`; on failure leave IndexedDB untouched and rethrow. `store.ts` checks `repo.getMeta('migrated_from_indexeddb')` before running it. After two released versions, add a follow-up task to delete IndexedDB.
-- [ ] **Step 5: Wire the store.** `hydrate()` chooses the repo, runs migration when native, then `exportAll()`, `readIds()`, `starredIds()` and builds the same maps. This is transitional: Task 6 removes the full export at hydrate. `schedulePersist` only upserts dirty feeds. Read/star mutations call the repo directly (fire-and-forget with a toast on error) and update the maps optimistically. On migration failure: toast with `t('Using the previous article cache. Your library is safe.')` and fall back for this launch.
-- [ ] **Step 6: Verify contract without a desktop e2e** — `npm run typecheck`, `npm run test:unit`; mocked native tests cover serialization. On Windows: run the desktop dev build with `VITE_STORE_BACKEND=native` (Vite exposes it to the frontend), add feeds, read/star, restart, confirm rows in `%APPDATA%/<bundle-id>/rss-reader.sqlite3` with `sqlite3` or DB Browser.
-- [ ] **Step 7: Enable for desktop** by default in `getArticleRepo()`. Keep `rss-reader:store=web` documented in `README.md` (Troubleshooting) and in the spec.
-- [ ] **Step 8: Commit** — `feat: migrate the desktop article cache to sqlite`
+- [x] **Step 2: Run** — `npx vitest run src/lib/repo` → new tests FAIL.
+- [x] **Step 3: Implement `native.ts`.** Translate each method through `invokeDesktop`; chunk into ≤100-article calls; on IPC failure throw a typed `NativeStoreError` with the Tauri message. No retries inside the adapter.
+- [x] **Step 4: Implement migration.** Read articles through `loadAllArticlesStrict` and state from `localStorage`; batch 100 articles through `repo.upsert` (first batch `replace`, rest `merge`), then push read/star state in batches of 1000. Only valid `f<hex>-<hex>` ids reach `article_state`. On success `repo.setMeta('migrated_from_indexeddb', '1')`; on failure leave IndexedDB untouched and rethrow. After two released versions, add a follow-up task to delete IndexedDB.
+- [x] **Step 5: Wire the store.** `hydrate()` chooses the repo, runs migration when native, then `exportAll()`, `readIds()`, `starredIds()` and builds the same maps. This is transitional: Task 6 removes the full export at hydrate. On failure, fall back to `WebArticleRepo` for this launch and toast `t('Could not open the desktop library. Using the previous article cache.')`.
+- [ ] **Step 6: Verify contract without a desktop e2e** — automated part done (`npm run typecheck`, `npm run test:unit`, `npm run build`). Still pending: run the desktop dev build on Windows, add feeds, read/star, restart, and confirm rows in `%APPDATA%/<bundle-id>/rss-reader.sqlite3` with `sqlite3` or DB Browser.
+- [x] **Step 7: Enable for desktop** by default in `getArticleRepo()`. Keep `rss-reader:store=web` documented in `README.md` and in the spec.
+- [x] **Step 8: Commit** — `feat: migrate the desktop article cache to sqlite`
 
 ### Task 4: Parse and sanitise feeds in Rust on desktop
 
