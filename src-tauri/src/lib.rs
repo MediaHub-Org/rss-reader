@@ -9,7 +9,11 @@ use tauri::{
 };
 
 mod backups;
+#[cfg(desktop)]
+mod db;
 mod fetch;
+#[cfg(desktop)]
+mod store;
 mod url_policy;
 
 struct DesktopState {
@@ -200,59 +204,101 @@ fn update_tray_unread(app: tauri::AppHandle, unread: u32) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            fetch::fetch_feed,
-            save_text_file,
-            save_binary_file,
-            open_external,
-            set_close_to_tray,
-            is_main_window_active,
-            update_tray_unread,
-            complete_startup,
-            backups::list_auto_backups,
-            backups::create_auto_backup,
-            backups::read_auto_backup,
-            backups::delete_auto_backup
-        ])
-        .setup(|app| {
-            app.manage(DesktopState {
-                close_to_tray: AtomicBool::new(false),
-            });
+        .plugin(tauri_plugin_opener::init());
 
-            #[cfg(desktop)]
-            {
-                build_tray(app.handle())?;
+    #[cfg(desktop)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        fetch::fetch_feed,
+        save_text_file,
+        save_binary_file,
+        open_external,
+        set_close_to_tray,
+        is_main_window_active,
+        update_tray_unread,
+        complete_startup,
+        backups::list_auto_backups,
+        backups::create_auto_backup,
+        backups::read_auto_backup,
+        backups::delete_auto_backup,
+        store::store_init,
+        store::store_list,
+        store::store_ids,
+        store::store_counts,
+        store::store_upsert,
+        store::store_set_read,
+        store::store_set_starred,
+        store::store_replace_read_ids,
+        store::store_replace_starred_ids,
+        store::store_remove_feed,
+        store::store_prune,
+        store::store_export_all,
+        store::store_import_all,
+        store::store_clear,
+        store::store_read_ids,
+        store::store_starred_ids,
+        store::store_meta_get,
+        store::store_meta_set,
+        store::store_stats
+    ]);
 
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("RSS Reader")
-                    .inner_size(1200.0, 840.0)
-                    .min_inner_size(900.0, 600.0)
-                    .center()
-                    .resizable(true)
-                    .visible(false)
-                    // Match the app surface while the WebView is still blank,
-                    // so opening the window never flashes pure white.
-                    .background_color(tauri::window::Color(246, 247, 249, 255))
-                    // Keep timers running while the window is hidden in the tray,
-                    // so the refresh interval and notifications still work.
-                    .background_throttling(
-                        tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
-                    )
-                    .on_navigation(|url| {
-                        let host = url.host_str().unwrap_or_default();
-                        url.scheme() == "tauri"
-                            || host == "tauri.localhost"
-                            || host == "localhost"
-                            || host == "127.0.0.1"
-                    })
-                    .build()?;
-            }
+    #[cfg(not(desktop))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        fetch::fetch_feed,
+        save_text_file,
+        save_binary_file,
+        open_external,
+        set_close_to_tray,
+        is_main_window_active,
+        update_tray_unread,
+        complete_startup,
+        backups::list_auto_backups,
+        backups::create_auto_backup,
+        backups::read_auto_backup,
+        backups::delete_auto_backup
+    ]);
 
-            Ok(())
+    let mut builder = builder.setup(|app| {
+        app.manage(DesktopState {
+            close_to_tray: AtomicBool::new(false),
         });
+
+        #[cfg(desktop)]
+        {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db =
+                store::Db::open(&dir.join("rss-reader.sqlite3")).map_err(std::io::Error::other)?;
+            app.manage(db);
+
+            build_tray(app.handle())?;
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("RSS Reader")
+                .inner_size(1200.0, 840.0)
+                .min_inner_size(900.0, 600.0)
+                .center()
+                .resizable(true)
+                .visible(false)
+                // Match the app surface while the WebView is still blank,
+                // so opening the window never flashes pure white.
+                .background_color(tauri::window::Color(246, 247, 249, 255))
+                // Keep timers running while the window is hidden in the tray,
+                // so the refresh interval and notifications still work.
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+                .on_navigation(|url| {
+                    let host = url.host_str().unwrap_or_default();
+                    url.scheme() == "tauri"
+                        || host == "tauri.localhost"
+                        || host == "localhost"
+                        || host == "127.0.0.1"
+                })
+                .build()?;
+        }
+
+        Ok(())
+    });
 
     #[cfg(desktop)]
     {
