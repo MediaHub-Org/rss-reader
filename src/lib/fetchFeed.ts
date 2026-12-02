@@ -10,12 +10,12 @@
  * Every failure is reported with a readable message so the UI can explain
  * *why* a feed is unavailable.
  */
-import { looksLikeFeed, parseFeedXml, type ParseResult } from './feedParser';
+import { looksLikeFeed, parseFeedXml, FeedParseError, type ParseResult } from './feedParser';
 import { t } from './i18n';
 import { extractYouTubeFeedTarget, fetchYouTubeChannelFeed } from './youtubeApi';
 import { fetchRedditSubreddit, subredditFromUrl } from './reddit';
 import { parseTelegramChannel, telegramChannelFromUrl } from './telegram';
-import { invokeDesktop, isTauriApp } from './desktop';
+import { invokeDesktop, isDesktopApp, isTauriApp } from './desktop';
 
 export const PROXY_URL: string | undefined =
   (import.meta.env.VITE_PROXY_URL as string | undefined) || undefined;
@@ -395,11 +395,35 @@ export async function fetchFeedArticles(
     };
   }
 
-  const parsed = await parseFeedXml(document.xml, feedId);
+  const parsed = isDesktopApp()
+    ? await parseFeedNatively(document.xml, feedId, document.finalUrl)
+    : await parseFeedXml(document.xml, feedId);
   return {
     parsed,
     finalUrl: document.finalUrl,
     etag: document.etag,
     lastModified: document.lastModified,
   };
+}
+
+/**
+ * Desktop path: Rust parses and sanitises the feed, so the webview never sees
+ * raw feed HTML. Errors become FeedParseError so the UI shows the same message
+ * as the browser parser.
+ */
+async function parseFeedNatively(
+  xml: string,
+  feedId: string,
+  baseUrl: string
+): Promise<ParseResult> {
+  try {
+    return await invokeDesktop<ParseResult>('parse_feed', {
+      xml,
+      feedId,
+      baseUrl,
+    });
+  } catch (err) {
+    const message = typeof err === 'string' ? err : String((err as Error)?.message ?? err);
+    throw new FeedParseError(message);
+  }
 }

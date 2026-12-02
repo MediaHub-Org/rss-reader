@@ -769,10 +769,17 @@ fn whitespace_regex() -> &'static regex::Regex {
     WHITESPACE.get_or_init(|| regex::Regex::new(r"\s+").expect("valid whitespace regex"))
 }
 
-fn plain_text(html: &str) -> String {
+pub(crate) fn plain_text(html: &str) -> String {
     let without_tags = tag_regex().replace_all(html, " ");
+    let decoded = without_tags
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
     whitespace_regex()
-        .replace_all(&without_tags, " ")
+        .replace_all(&decoded, " ")
         .trim()
         .to_string()
 }
@@ -785,7 +792,7 @@ fn normalise_link(link: &str) -> String {
         .to_lowercase()
 }
 
-fn dupe_key(title: &str, link: Option<&str>) -> String {
+pub(crate) fn dupe_key(title: &str, link: Option<&str>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(title.trim().to_lowercase().as_bytes());
     hasher.update(b"\n");

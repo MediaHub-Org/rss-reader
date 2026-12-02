@@ -11,6 +11,8 @@ use tauri::{
 mod backups;
 #[cfg(desktop)]
 mod db;
+#[cfg(desktop)]
+mod feed;
 mod fetch;
 #[cfg(desktop)]
 mod store;
@@ -240,7 +242,8 @@ pub fn run() {
         store::store_starred_ids,
         store::store_meta_get,
         store::store_meta_set,
-        store::store_stats
+        store::store_stats,
+        feed::parse_feed
     ]);
 
     #[cfg(not(desktop))]
