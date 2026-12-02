@@ -3,6 +3,7 @@ import type { ArticleView, Feed } from './types';
 import { isDarkTheme, store, unreadCount } from './store/store';
 import { useStore } from './hooks/useStore';
 import { useVisibleArticles } from './hooks/useVisibleArticles';
+import { VisibleArticlesContext } from './hooks/visibleArticlesContext';
 import { useViewHistory } from './hooks/useViewHistory';
 import { leaveArticle } from './lib/viewHistory';
 import { isTauriApp } from './lib/desktop';
@@ -148,7 +149,8 @@ export default function App() {
     };
   }, [state.hydrated]);
 
-  const visibleArticles = useVisibleArticles(state);
+  const visible = useVisibleArticles(state);
+  const visibleIds = visible.ids;
 
   /* keyboard navigation */
   useEffect(() => {
@@ -177,11 +179,11 @@ export default function App() {
       }
 
       const activeId = state.ui.activeArticleId;
-      const index = activeId ? visibleArticles.findIndex((a) => a.id === activeId) : -1;
+      const index = activeId ? visibleIds.indexOf(activeId) : -1;
       const openArticle = (id: string) => {
         store.setActiveArticle(id);
-        const article = visibleArticles.find((a) => a.id === id);
-        if (article && !state.readIds[id]) store.toggleRead(id);
+        void store.ensureArticle(id);
+        if (!state.readIds[id]) store.toggleRead(id);
         requestAnimationFrame(() => {
           document
             .querySelector(`[data-article-id="${CSS.escape(id)}"]`)
@@ -193,29 +195,28 @@ export default function App() {
         case 'ArrowLeft': {
           if (index > 0) {
             event.preventDefault();
-            openArticle(visibleArticles[index - 1].id);
+            openArticle(visibleIds[index - 1]);
           }
           break;
         }
         case 'ArrowRight': {
-          if (index >= 0 && index < visibleArticles.length - 1) {
+          if (index >= 0 && index < visibleIds.length - 1) {
             event.preventDefault();
-            openArticle(visibleArticles[index + 1].id);
+            openArticle(visibleIds[index + 1]);
           }
           break;
         }
         case 'j':
         case 'ArrowDown': {
-          if (!visibleArticles.length) return;
+          if (!visibleIds.length) return;
           event.preventDefault();
-          const next = visibleArticles[Math.min(index + 1, visibleArticles.length - 1)];
-          if (index < 0) openArticle(visibleArticles[0].id);
-          else openArticle(next.id);
+          if (index < 0) openArticle(visibleIds[0]);
+          else openArticle(visibleIds[Math.min(index + 1, visibleIds.length - 1)]);
           break;
         }
         case 'k':
         case 'ArrowUp': {
-          if (!visibleArticles.length) return;
+          if (!visibleIds.length) return;
           event.preventDefault();
           if (index <= 0) {
             // Only close an article. With no article open this key is a no-op:
@@ -223,7 +224,7 @@ export default function App() {
             if (activeId) leaveArticle();
             return;
           }
-          openArticle(visibleArticles[index - 1].id);
+          openArticle(visibleIds[index - 1]);
           break;
         }
         case 'Enter':
@@ -231,8 +232,8 @@ export default function App() {
           if (activeId) {
             event.preventDefault();
             openArticle(activeId);
-          } else if (visibleArticles[0]) {
-            openArticle(visibleArticles[0].id);
+          } else if (visibleIds[0]) {
+            openArticle(visibleIds[0]);
           }
           break;
         }
@@ -286,7 +287,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state, visibleArticles]);
+  }, [state, visibleIds]);
 
   const closeSidebar = () => store.setSidebarOpen(false);
   const openSettings = (section: SettingsSection = 'preferences', tab?: ManageTab) => {
@@ -296,8 +297,9 @@ export default function App() {
   };
 
   return (
-    <div
-      className="app"
+    <VisibleArticlesContext.Provider value={visible}>
+      <div
+        className="app"
       data-sidebar-open={state.ui.sidebarOpen}
       data-sidebar-collapsed={state.prefs.sidebarCollapsed}
       data-article-open={Boolean(state.ui.activeArticleId)}
@@ -421,6 +423,7 @@ export default function App() {
       />
 
       <Toasts />
-    </div>
+      </div>
+    </VisibleArticlesContext.Provider>
   );
 }

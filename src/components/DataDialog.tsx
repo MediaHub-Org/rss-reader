@@ -11,7 +11,6 @@ import {
   type ImportResult,
   type SaveOutcome,
 } from '../lib/portability';
-import { loadAllArticles } from '../lib/storage';
 import { applyImport } from '../lib/applyImport';
 import { createBackupArchive, looksLikeZip, readBackupArchive } from '../lib/backupArchive';
 import { store } from '../store/store';
@@ -130,7 +129,7 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
         );
       } else {
         store.notify('info', t('Preparing full backup…'));
-        const articles = await loadAllArticles();
+        const articles = await store.exportAllArticles();
         const json = exportFullBackup(
           state.feeds,
           state.readIds,

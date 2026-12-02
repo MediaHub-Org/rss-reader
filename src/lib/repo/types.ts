@@ -9,6 +9,8 @@ export interface ListQuery {
   feedIds?: string[];
   filter?: 'all' | 'unread' | 'starred';
   query?: string;
+  /** Only articles published before this timestamp (ms). */
+  before?: number;
   search?: { caseSensitive: boolean; fullText: boolean; regex: boolean };
   sort?: 'date-desc' | 'date-asc' | 'feed';
   offset?: number;
@@ -40,6 +42,7 @@ export interface ArticleRepo {
   init(): Promise<void>;
   list(query: ListQuery): Promise<ArticlePage>;
   ids(query: ListQuery): Promise<string[]>;
+  get(id: string): Promise<Article | null>;
   counts(): Promise<Record<string, FeedCount>>;
   upsert(feedId: string, articles: Article[], mode: 'merge' | 'replace'): Promise<void>;
   setRead(ids: string[], read: boolean): Promise<void>;

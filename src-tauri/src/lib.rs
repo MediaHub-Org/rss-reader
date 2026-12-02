@@ -227,6 +227,7 @@ pub fn run() {
         store::store_init,
         store::store_list,
         store::store_ids,
+        store::store_get,
         store::store_counts,
         store::store_upsert,
         store::store_set_read,

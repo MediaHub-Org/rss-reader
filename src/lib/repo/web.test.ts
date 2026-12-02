@@ -183,6 +183,9 @@ describe('WebArticleRepo', () => {
     expect(page.items.map((a) => a.id)).toEqual(['a2', 'a3']);
     expect(page.total).toBe(4);
     expect((await repo.ids({ feedIds: ['f2'] }))).toEqual(['b1']);
+    expect((await repo.ids({ feedIds: ['f1'], before: 3 }))).toEqual(['a3', 'a1']);
+    expect((await repo.get('a1'))?.id).toBe('a1');
+    expect(await repo.get('missing')).toBeNull();
   });
 
   it('counts total and unread per feed', async () => {

@@ -92,6 +92,10 @@ export class WebArticleRepo implements ArticleRepo {
     return this.select(query).map((article) => article.id);
   }
 
+  async get(id: string): Promise<Article | null> {
+    return this.all().find((article) => article.id === id) ?? null;
+  }
+
   async counts(): Promise<Record<string, FeedCount>> {
     const counts: Record<string, FeedCount> = {};
     for (const article of this.all()) {
@@ -269,6 +273,9 @@ export class WebArticleRepo implements ArticleRepo {
     const needle = query.query?.trim();
     if (needle) {
       list = list.filter((article) => articleMatches(article, needle, query.search));
+    }
+    if (typeof query.before === 'number') {
+      list = list.filter((article) => article.publishedAt < query.before!);
     }
 
     list = [...list].sort(compare(query.sort));

@@ -207,6 +207,10 @@ export interface AppState {
    */
   folders: string[];
   articles: Record<string, Article[]>;
+  /** Per-feed totals for the sidebar; filled by the native backend. */
+  feedCounts: Record<string, { total: number; unread: number }>;
+  /** Bumped when the backend changes the article set, so paged views refetch. */
+  articlesRevision: number;
   feedState: Record<string, FeedState>;
   readIds: Record<string, true>;
   starredIds: Record<string, true>;

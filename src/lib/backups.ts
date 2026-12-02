@@ -33,6 +33,9 @@ let running = false;
  * already on screen.
  */
 async function collectArticles(): Promise<Record<string, Article[]>> {
+  if (store.getBackend() === 'native') {
+    return store.exportAllArticles();
+  }
   const cached = await loadAllArticles();
   const state = store.getSnapshot();
   for (const [feedId, list] of Object.entries(state.articles)) {

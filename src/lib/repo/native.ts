@@ -84,6 +84,10 @@ export class NativeArticleRepo implements ArticleRepo {
     return call<string[]>('store_ids', { query });
   }
 
+  get(id: string): Promise<Article | null> {
+    return call<Article | null>('store_get', { id });
+  }
+
   counts(): Promise<Record<string, FeedCount>> {
     return call<Record<string, FeedCount>>('store_counts');
   }

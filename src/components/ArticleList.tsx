@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Article, Feed } from '../types';
 import { store } from '../store/store';
 import { useStore, useInfiniteList } from '../hooks/useStore';
-import { useVisibleArticles } from '../hooks/useVisibleArticles';
+import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
 import { cleanTitle, formatRelativeTime } from '../lib/format';
 import { lastUpdatedAt } from '../lib/feedStatus';
 import { thumbnailUrl } from '../lib/youtube';
@@ -24,8 +24,12 @@ export function ArticleList({ onAddFeed, onImport }: ArticleListProps) {
   const state = useStore();
   const [menu, setMenu] = useState<{ x: number; y: number; article: Article } | null>(null);
 
-  const articles = useVisibleArticles(state);
-
+  const {
+    items: articles,
+    hasMore,
+    loading,
+    loadMore: loadPage,
+  } = useVisibleArticlesContext();
   const feedsById = useMemo(
     () => new Map<string, Feed>(state.feeds.map((feed) => [feed.id, feed])),
     [state.feeds]
@@ -33,6 +37,12 @@ export function ArticleList({ onAddFeed, onImport }: ArticleListProps) {
 
   const { visible, sentinelRef, loadMore } = useInfiniteList(articles.length, PAGE_SIZE);
   const slice = articles.slice(0, visible);
+
+  // The list renders 30 rows at a time; fetch the next backend page when the
+  // rendered window reaches the end of what has been loaded.
+  useEffect(() => {
+    if (hasMore && !loading && visible >= articles.length) loadPage();
+  }, [hasMore, loading, visible, articles.length, loadPage]);
 
   const openArticle = (article: Article) => {
     if (!state.readIds[article.id]) store.toggleRead(article.id);
@@ -125,6 +135,14 @@ export function ArticleList({ onAddFeed, onImport }: ArticleListProps) {
     );
   }
 
+  if (!articles.length && loading) {
+    return (
+      <div className="list">
+        <p className="list__end">{t('Loading.')}</p>
+      </div>
+    );
+  }
+
   if (!articles.length) {
     const searching = state.ui.query.trim().length > 0;
     const filter = state.prefs.articleFilter;
@@ -201,6 +219,12 @@ export function ArticleList({ onAddFeed, onImport }: ArticleListProps) {
         <div className="list__more" ref={sentinelRef}>
           <button type="button" className="button button--ghost" onClick={loadMore}>
             {t('Load more ({count} remaining)', { count: articles.length - visible })}
+          </button>
+        </div>
+      ) : hasMore ? (
+        <div className="list__more" ref={sentinelRef}>
+          <button type="button" className="button button--ghost" onClick={loadPage} disabled={loading}>
+            {t('Loading.')}
           </button>
         </div>
       ) : (

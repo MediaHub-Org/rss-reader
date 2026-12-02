@@ -66,6 +66,18 @@ describe('NativeArticleRepo', () => {
     });
   });
 
+  it('maps get and before queries', async () => {
+    desktop.invokeDesktop.mockResolvedValueOnce({ id: 'f1-a' });
+    expect((await new NativeArticleRepo().get('f1-a'))?.id).toBe('f1-a');
+    expect(desktop.invokeDesktop).toHaveBeenLastCalledWith('store_get', { id: 'f1-a' });
+
+    desktop.invokeDesktop.mockResolvedValueOnce(['f1-b']);
+    await new NativeArticleRepo().ids({ before: 10 });
+    expect(desktop.invokeDesktop).toHaveBeenLastCalledWith('store_ids', {
+      query: { before: 10 },
+    });
+  });
+
   it('maps read/star maps to the command shapes', async () => {
     desktop.invokeDesktop.mockResolvedValueOnce(['f1-a', 'f1-b']);
     expect(await new NativeArticleRepo().readIds()).toEqual({ 'f1-a': true, 'f1-b': true });

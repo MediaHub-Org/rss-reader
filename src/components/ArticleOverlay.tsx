@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 import { store } from '../store/store';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useStore } from '../hooks/useStore';
-import { useVisibleArticles } from '../hooks/useVisibleArticles';
+import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
 import { leaveArticle } from '../lib/viewHistory';
 import { flushPositions, positionFor, rememberPosition, clampPosition } from '../lib/readingPosition';
 import { ArticleDetail } from './ArticleDetail';
@@ -80,7 +80,7 @@ export function ArticleOverlay() {
     };
   }, []);
 
-  const articles = useVisibleArticles(state);
+  const { ids } = useVisibleArticlesContext();
 
   const article = useMemo(
     () =>
@@ -89,6 +89,12 @@ export function ArticleOverlay() {
         .find((item) => item.id === state.ui.activeArticleId),
     [state.articles, state.ui.activeArticleId]
   );
+
+  useEffect(() => {
+    if (state.ui.activeArticleId && !article) {
+      void store.ensureArticle(state.ui.activeArticleId);
+    }
+  }, [article, state.ui.activeArticleId]);
 
   /**
    * The reader keeps its own scroll container (the dialog). Remember where the
@@ -118,14 +124,14 @@ export function ArticleOverlay() {
 
   if (!article) return null;
 
-  const index = articles.findIndex((item) => item.id === article.id);
-  const previous = index > 0 ? articles[index - 1] : null;
-  const next = index >= 0 && index < articles.length - 1 ? articles[index + 1] : null;
+  const index = article ? ids.indexOf(article.id) : -1;
+  const previous = index > 0 ? ids[index - 1] : null;
+  const next = index >= 0 && index < ids.length - 1 ? ids[index + 1] : null;
   const position = index >= 0 ? index + 1 : 0;
 
   const open = (id: string) => {
     if (!state.readIds[id]) store.toggleRead(id);
-    store.setActiveArticle(id);
+    void store.ensureArticle(id).then(() => store.setActiveArticle(id));
   };
 
   return (
@@ -145,7 +151,7 @@ export function ArticleOverlay() {
           <button
             type="button"
             className="article-overlay__nav article-overlay__nav--prev"
-            onClick={() => previous && open(previous.id)}
+            onClick={() => previous && open(previous)}
             disabled={!previous}
             aria-label={t('Previous article')}
             aria-keyshortcuts="ArrowLeft"
@@ -156,7 +162,7 @@ export function ArticleOverlay() {
           <button
             type="button"
             className="article-overlay__nav article-overlay__nav--next"
-            onClick={() => next && open(next.id)}
+            onClick={() => next && open(next)}
             disabled={!next}
             aria-label={t('Next article')}
             aria-keyshortcuts="ArrowRight"
@@ -170,7 +176,7 @@ export function ArticleOverlay() {
       <p className="sr-only" role="status" aria-live="polite">
         {t('Article {index} of {total}: {title}', {
           index: position,
-          total: articles.length,
+          total: ids.length,
           title: cleanTitle(article.title),
         })}
       </p>

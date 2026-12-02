@@ -1,7 +1,7 @@
 import { folderNameFromViewId } from '../types';
 import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
-import { useVisibleArticles } from '../hooks/useVisibleArticles';
+import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
 import { plural, t } from '../lib/i18n';
 import { formatDate, formatRelativeTime } from '../lib/format';
 import { lastUpdatedAt } from '../lib/feedStatus';
@@ -23,9 +23,8 @@ export function TopBar({ onMenu, onSettings }: TopBarProps) {
   const activeFolder = folderNameFromViewId(state.ui.activeFeedId);
   const heading = activeFolder ?? activeFeed?.title ?? t('All articles');
 
-  const visible = useVisibleArticles(state);
+  const { total, unread: unreadInView } = useVisibleArticlesContext();
 
-  const unreadInView = visible.reduce((sum, a) => (state.readIds[a.id] ? sum : sum + 1), 0);
   const anyLoading = Object.values(state.feedState).some((f) => f.status === 'loading');
   const updatedAt = lastUpdatedAt(state.feedState);
 
@@ -50,7 +49,7 @@ export function TopBar({ onMenu, onSettings }: TopBarProps) {
           {heading}
         </h1>
         <p className="topbar__meta">
-          {plural(visible.length, '{count} article', '{count} articles')}
+          {plural(total, '{count} article', '{count} articles')}
           {unreadInView > 0 && (
             <span className="topbar__unread">
               {` · ${plural(unreadInView, '{count} unread', '{count} unread')}`}

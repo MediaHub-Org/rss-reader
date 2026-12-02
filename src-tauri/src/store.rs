@@ -84,6 +84,8 @@ pub struct ListQuery {
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]
+    pub before: Option<i64>,
+    #[serde(default)]
     pub search: Option<SearchOptions>,
     #[serde(default)]
     pub sort: Option<String>,
@@ -178,6 +180,14 @@ impl Db {
             .query_map(params_from_iter(params.iter()), |row| row.get(0))
             .map_err(|err| err.to_string())?;
         rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn get(&self, id: String) -> Result<Option<Article>, String> {
+        let conn = self.lock()?;
+        let sql = format!("SELECT {FULL_COLUMNS} FROM articles a WHERE a.id = ?1");
+        conn.query_row(&sql, [&id], row_to_article_full)
+            .optional()
             .map_err(|err| err.to_string())
     }
 
@@ -641,6 +651,11 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
         _ => {}
     }
 
+    if let Some(before) = query.before {
+        clauses.push("a.published_at < ?".into());
+        params.push(Value::Integer(before));
+    }
+
     let search = query.search.clone().unwrap_or_default();
     let needle = query.query.as_deref().unwrap_or("").trim();
     if !needle.is_empty() {
@@ -827,6 +842,14 @@ pub async fn store_list(db: State<'_, Db>, query: ListQuery) -> Result<ArticlePa
 pub async fn store_ids(db: State<'_, Db>, query: ListQuery) -> Result<Vec<String>, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.ids(query))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_get(db: State<'_, Db>, id: String) -> Result<Option<Article>, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get(id))
         .await
         .map_err(|err| err.to_string())?
 }
@@ -1315,6 +1338,32 @@ mod tests {
         let other = mem_db();
         other.import_all(exported).unwrap();
         assert_eq!(list(&other, ListQuery::default()).total, 1);
+    }
+
+    #[test]
+    fn get_returns_a_full_article_and_before_filters() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![
+                article("f1-new", "f1", 10, "New", "new body"),
+                article("f1-old", "f1", 1, "Old", "old body"),
+            ],
+            "replace".into(),
+        )
+        .unwrap();
+
+        let full = db.get("f1-old".into()).unwrap().unwrap();
+        assert_eq!(full.search_text.as_deref(), Some("old body"));
+        assert!(db.get("missing".into()).unwrap().is_none());
+
+        let ids = db
+            .ids(ListQuery {
+                before: Some(5),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids, vec!["f1-old".to_string()]);
     }
 
     #[test]

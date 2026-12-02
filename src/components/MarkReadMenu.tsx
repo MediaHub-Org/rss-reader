@@ -1,9 +1,10 @@
 import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
 import { usePopover } from '../hooks/usePopover';
-import { useVisibleArticles } from '../hooks/useVisibleArticles';
+import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
+import { getArticleRepo } from '../lib/repo';
+import { viewQuery } from '../lib/viewQuery';
 import { countLabel } from '../lib/format';
-import { articlesToMarkRead } from '../lib/markRead';
 import { Icon } from './Icon';
 import { t } from '../lib/i18n';
 
@@ -18,10 +19,14 @@ const OPTIONS: Array<{ days: number; label: string }> = [
 export function MarkReadMenu() {
   const state = useStore();
   const { open, toggle, close, rootRef, triggerRef } = usePopover();
-  const visible = useVisibleArticles(state);
+  const { unread } = useVisibleArticlesContext();
 
-  const mark = (days: number) => {
-    const ids = articlesToMarkRead(visible, state.readIds, days);
+  const mark = async (days: number) => {
+    const before = days > 0 ? Date.now() - days * 86_400_000 : undefined;
+    const repo = await getArticleRepo();
+    const ids = (
+      await repo.ids(viewQuery(state, { filter: 'unread', before }))
+    ).filter((id) => !state.readIds[id]);
     if (!ids.length) {
       store.notify('info', 'Nothing to mark as read');
     } else {
@@ -31,14 +36,12 @@ export function MarkReadMenu() {
     close();
   };
 
-  const unread = visible.filter((article) => !state.readIds[article.id]).length;
-
   return (
     <div className="mark-read" ref={rootRef}>
       <button
         type="button"
         className="icon-button"
-        onClick={() => mark(0)}
+        onClick={() => void mark(0)}
         disabled={!unread}
         aria-label={t('Mark all visible articles as read')}
         title={t('Mark all visible as read')}
@@ -67,7 +70,7 @@ export function MarkReadMenu() {
               type="button"
               role="menuitem"
               className="view-menu__item view-menu__item--plain"
-              onClick={() => mark(option.days)}
+              onClick={() => void mark(option.days)}
             >
               {t(option.label)}
             </button>

@@ -55,6 +55,8 @@ function initialState(): AppState {
     feeds: [],
     folders: [],
     articles: {},
+    feedCounts: {},
+    articlesRevision: 0,
     feedState: {},
     readIds: {},
     starredIds: {},
@@ -95,6 +97,8 @@ export class Store {
   private repo: ArticleRepo | null = null;
   /** Debounced copy of read/star state for the IndexedDB rollback path. */
   private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Debounced sidebar-count refresh after bulk changes. */
+  private countsTimer: ReturnType<typeof setTimeout> | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -132,6 +136,11 @@ export class Store {
       saveReadIds(this.state.readIds);
       saveStarredIds(this.state.starredIds);
     }, 400);
+  }
+
+  /** Which storage backend this launch picked. */
+  getBackend(): 'web' | 'native' {
+    return this.repo?.backend ?? 'web';
   }
 
   notify(kind: ToastKind, text: string): void {
@@ -227,11 +236,12 @@ export class Store {
     }
     this.repo = activeRepo;
 
-    const [cached, readIds, starredIds] = await Promise.all([
-      activeRepo.exportAll(),
+    const [readIds, starredIds] = await Promise.all([
       activeRepo.readIds(),
       activeRepo.starredIds(),
     ]);
+    const cached: Record<string, Article[]> =
+      activeRepo.backend === 'native' ? {} : await activeRepo.exportAll();
 
     this.update({ prefs, feeds, folders, readIds, starredIds, rules });
     this.applyPreferences(prefs);
@@ -250,18 +260,81 @@ export class Store {
       void Promise.all(repaired.map(([feedId, list]) => activeRepo.upsert(feedId, list, 'replace')));
     }
 
+    const feedCounts =
+      activeRepo.backend === 'native' ? await activeRepo.counts() : {};
     const feedState: Record<string, FeedState> = {};
     for (const feed of feeds) {
-      const count = articles[feed.id]?.length ?? 0;
+      const count =
+        activeRepo.backend === 'native'
+          ? (feedCounts[feed.id]?.total ?? 0)
+          : (articles[feed.id]?.length ?? 0);
       feedState[feed.id] = { status: count ? 'ok' : 'idle', articleCount: count };
     }
 
-    this.update({ articles, feedState, hydrated: true });
+    this.update({ articles, feedState, feedCounts, hydrated: true });
     this.mirrorNativeState();
 
     if (feeds.length && prefs.refreshInterval !== 'manual') {
       await this.refreshAll({ silent: true });
     }
+  }
+
+  /* --------------------------- paged view support -------------------------- */
+
+  /** Add page items to the small in-memory cache used by the reader overlay. */
+  cacheArticles(articles: Article[]): void {
+    if (!articles.length) return;
+    const next: Record<string, Article[]> = { ...this.state.articles };
+    const byFeed = new Map<string, Map<string, Article>>();
+    for (const article of articles) {
+      let bucket = byFeed.get(article.feedId);
+      if (!bucket) {
+        bucket = new Map(
+          (next[article.feedId] ?? []).map((item) => [item.id, item] as const)
+        );
+        byFeed.set(article.feedId, bucket);
+      }
+      bucket.set(article.id, article);
+    }
+    for (const [feedId, bucket] of byFeed) {
+      next[feedId] = [...bucket.values()];
+    }
+    this.update({ articles: next });
+  }
+
+  /** Load one article on demand (opening a link from history, for example). */
+  async ensureArticle(id: string): Promise<Article | null> {
+    for (const list of Object.values(this.state.articles)) {
+      const found = list.find((article) => article.id === id);
+      if (found) return found;
+    }
+    const article = await this.repo?.get(id);
+    if (article) this.cacheArticles([article]);
+    return article ?? null;
+  }
+
+  /** Full article cache for a backup export, independent of what is paged in. */
+  async exportAllArticles(): Promise<Record<string, Article[]>> {
+    return this.repo ? this.repo.exportAll() : this.state.articles;
+  }
+
+  private async refreshFeedCounts(): Promise<void> {
+    if (this.repo?.backend !== 'native') return;
+    try {
+      this.update({ feedCounts: await this.repo.counts() });
+    } catch {
+      /* counts are advisory; the view still works */
+    }
+  }
+
+  /** Refresh sidebar counts once after a burst of refreshes. */
+  private scheduleFeedCounts(): void {
+    if (this.repo?.backend !== 'native') return;
+    if (this.countsTimer) clearTimeout(this.countsTimer);
+    this.countsTimer = setTimeout(() => {
+      this.countsTimer = null;
+      void this.refreshFeedCounts();
+    }, 300);
   }
 
   /* -------------------------------- feeds --------------------------------- */
@@ -326,7 +399,14 @@ export class Store {
 
       this.update({
         feeds: this.state.feeds.map((f) => (f.id === feedId ? feed : f)),
-        articles: { ...this.state.articles, [feedId]: parsed.articles },
+        articles:
+          this.repo?.backend === 'native'
+            ? this.state.articles
+            : { ...this.state.articles, [feedId]: parsed.articles },
+        articlesRevision:
+          this.repo?.backend === 'native'
+            ? this.state.articlesRevision + 1
+            : this.state.articlesRevision,
         readIds: applied.readIds.length
           ? { ...this.state.readIds, ...idMap(applied.readIds) }
           : this.state.readIds,
@@ -345,6 +425,7 @@ export class Store {
       if (finalUrl !== url) this.trackAlternate(url, finalUrl);
       this.schedulePersist();
       void this.repo?.upsert(feedId, parsed.articles, 'replace');
+      this.scheduleFeedCounts();
       return { ok: true, message: t('Subscribed to “{name}”', { name: feed.title }) };
     } catch (err) {
       const message =
@@ -414,7 +495,10 @@ export class Store {
             [feedId]: {
               status: 'ok',
               updatedAt: now,
-              articleCount: (this.state.articles[feedId] ?? []).length,
+              articleCount:
+                this.repo?.backend === 'native'
+                  ? (this.state.feedCounts[feedId]?.total ?? 0)
+                  : (this.state.articles[feedId] ?? []).length,
             },
           },
         });
@@ -423,25 +507,39 @@ export class Store {
       }
 
       const parsed = result.parsed;
-      const existing = clampFutureDates(this.state.articles[feedId] ?? [], Date.now());
-      const seen = new Set(existing.map((a) => a.id));
-      const merged = [...existing];
-      const incoming: Article[] = [];
+      const native = this.repo?.backend === 'native';
+      let truncated: Article[] = [];
+      let incoming: Article[] = [];
       let added = 0;
-      for (const article of parsed.articles) {
-        if (!seen.has(article.id)) {
-          seen.add(article.id);
-          merged.push(article);
-          incoming.push(article);
-          added++;
-        }
-      }
-      merged.sort((a, b) => b.publishedAt - a.publishedAt);
 
-      const truncated = merged.slice(0, HYDRATED_ARTICLE_LIMIT);
+      if (native) {
+        const known = new Set(await this.repo!.ids({ feedIds: [feedId] }));
+        incoming = parsed.articles.filter((article) => !known.has(article.id));
+        added = incoming.length;
+      } else {
+        const existing = clampFutureDates(this.state.articles[feedId] ?? [], Date.now());
+        const seen = new Set(existing.map((a) => a.id));
+        const merged = [...existing];
+        for (const article of parsed.articles) {
+          if (!seen.has(article.id)) {
+            seen.add(article.id);
+            merged.push(article);
+            incoming.push(article);
+            added++;
+          }
+        }
+        merged.sort((a, b) => b.publishedAt - a.publishedAt);
+        truncated = merged.slice(0, HYDRATED_ARTICLE_LIMIT);
+      }
+
       const applied = applyRulesToArticles(incoming, this.state.rules, this.state.feeds);
       this.update({
-        articles: { ...this.state.articles, [feedId]: truncated },
+        articles: native
+          ? this.state.articles
+          : { ...this.state.articles, [feedId]: truncated },
+        articlesRevision: native
+          ? this.state.articlesRevision + 1
+          : this.state.articlesRevision,
         readIds: applied.readIds.length
           ? { ...this.state.readIds, ...idMap(applied.readIds) }
           : this.state.readIds,
@@ -450,7 +548,13 @@ export class Store {
           : this.state.starredIds,
         feedState: {
           ...this.state.feedState,
-          [feedId]: { status: 'ok', updatedAt: now, articleCount: truncated.length },
+          [feedId]: {
+            status: 'ok',
+            updatedAt: now,
+            articleCount: native
+              ? (this.state.feedCounts[feedId]?.total ?? 0) + added
+              : truncated.length,
+          },
         },
         feeds: this.state.feeds.map((f) =>
           f.id === feedId
@@ -468,7 +572,12 @@ export class Store {
             : f
         ),
       });
-      void this.repo?.upsert(feedId, truncated, 'replace');
+      if (native) {
+        void this.repo!.upsert(feedId, parsed.articles, 'merge');
+        this.scheduleFeedCounts();
+      } else {
+        void this.repo?.upsert(feedId, truncated, 'replace');
+      }
       void this.pruneFeed(feedId);
       this.schedulePersist();
       if (options.notify && added > 0) {
@@ -538,6 +647,7 @@ export class Store {
         [feedId]: { ...current, articleCount: next.length },
       },
     });
+    this.scheduleFeedCounts();
   }
 
   async refreshAll(options: {
@@ -630,6 +740,7 @@ export class Store {
         ? { ...this.state.ui, activeFeedId: ALL_FEEDS, activeArticleId: null }
         : this.state.ui,
     });
+    this.scheduleFeedCounts();
     this.schedulePersist();
 
     const muted = this.state.prefs.mutedFeedIds;
@@ -1292,6 +1403,7 @@ export class Store {
       this.update({ readIds, starredIds });
       void this.repo?.setRead(applied.readIds, true);
       void this.repo?.setStarred(applied.starredIds, true);
+      this.scheduleFeedCounts();
       this.mirrorNativeState();
     }
     return changed;
@@ -1349,7 +1461,9 @@ export class Store {
     this.update({
       articles: options.replace ? visible : { ...this.state.articles, ...visible },
       feedState,
+      articlesRevision: this.state.articlesRevision + 1,
     });
+    this.scheduleFeedCounts();
     this.schedulePersist();
     return total;
   }
@@ -1366,7 +1480,8 @@ export class Store {
     for (const feed of this.state.feeds) {
       feedState[feed.id] = { status: 'idle', articleCount: 0 };
     }
-    this.update({ articles: {}, feedState });
+    this.update({ articles: {}, feedState, articlesRevision: this.state.articlesRevision + 1 });
+    this.scheduleFeedCounts();
   }
 
   setRead(articleIds: string[], read: boolean): void {
@@ -1378,6 +1493,7 @@ export class Store {
     }
     this.update({ readIds: next });
     void this.repo?.setRead(articleIds, read);
+    this.scheduleFeedCounts();
     this.mirrorNativeState();
   }
 
@@ -1462,6 +1578,12 @@ function allArticles(articles: AppState['articles']): Article[] {
 }
 
 export function unreadCount(state: AppState, feedId: string): number {
+  if (Object.keys(state.feedCounts).length) {
+    if (feedId === ALL_FEEDS) {
+      return Object.values(state.feedCounts).reduce((sum, count) => sum + count.unread, 0);
+    }
+    return state.feedCounts[feedId]?.unread ?? 0;
+  }
   const ids =
     feedId === ALL_FEEDS
       ? allArticles(state.articles)
