@@ -210,6 +210,12 @@ export class Store {
       // Keep the app usable: the previous cache is still in IndexedDB, and the
       // native marker was not written, so the next launch retries SQLite.
       console.error('Could not open the native article store', err);
+      try {
+        // Leave the reason on disk for the next launch to read.
+        await activeRepo.setMeta('migration_error', String(err));
+      } catch {
+        /* if even meta cannot be written, the toast is the only report */
+      }
       activeRepo = new WebArticleRepo();
       await activeRepo.init();
       this.repo = activeRepo;

@@ -46,7 +46,12 @@ export async function migrateFromIndexedDb(
   for (const [feedId, list] of feeds) {
     const batches = chunks(list, ARTICLE_BATCH);
     for (const [index, batch] of batches.entries()) {
-      await repo.upsert(feedId, batch, index === 0 ? 'replace' : 'merge');
+      try {
+        await repo.upsert(feedId, batch, index === 0 ? 'replace' : 'merge');
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`feed ${feedId}, batch ${index + 1}/${batches.length}: ${detail}`);
+      }
     }
   }
 
@@ -58,5 +63,6 @@ export async function migrateFromIndexedDb(
   }
 
   await repo.setMeta(MIGRATION_KEY, '1');
+  await repo.setMeta('migration_error', '');
   return 'migrated';
 }

@@ -77,6 +77,17 @@ describe('NativeArticleRepo', () => {
     });
   });
 
+  it('normalises unpaired surrogates before IPC', async () => {
+    desktop.invokeDesktop.mockResolvedValue(undefined);
+    const repo = new NativeArticleRepo();
+    const bad = { ...article('f1-a'), title: 'bad \uD800 title', summary: 'ok' };
+
+    await repo.upsert('f1', [bad], 'merge');
+
+    const [, args] = desktop.invokeDesktop.mock.calls[0];
+    expect(args.articles[0].title).toBe('bad \uFFFD title');
+  });
+
   it('wraps a command failure with its name', async () => {
     desktop.invokeDesktop.mockRejectedValue(new Error('disk full'));
     const repo = new NativeArticleRepo();

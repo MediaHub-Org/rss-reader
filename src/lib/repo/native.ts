@@ -11,6 +11,40 @@ import type { Article } from '../../types';
 /** Articles sent per IPC call; keeps large libraries from one huge payload. */
 const BATCH = 100;
 
+/**
+ * A feed can carry an unpaired UTF-16 surrogate. The browser keeps it, but the
+ * JSON IPC boundary cannot encode it, so the whole batch would fail. Replace
+ * only the invalid halves with U+FFFD before sending.
+ */
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function wellFormed(value: string): string {
+  return value.replace(LONE_SURROGATE, '\uFFFD');
+}
+
+function safeOptional(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : wellFormed(value);
+}
+
+function safeArticle(article: Article): Article {
+  return {
+    ...article,
+    id: wellFormed(article.id),
+    feedId: wellFormed(article.feedId),
+    title: wellFormed(article.title),
+    link: safeOptional(article.link),
+    summary: wellFormed(article.summary),
+    contentHtml: wellFormed(article.contentHtml),
+    searchText: safeOptional(article.searchText),
+    author: safeOptional(article.author),
+    thumbnail: safeOptional(article.thumbnail),
+    youtubeId: safeOptional(article.youtubeId),
+    audioUrl: safeOptional(article.audioUrl),
+    audioType: safeOptional(article.audioType),
+  };
+}
+
 export class NativeStoreError extends Error {
   constructor(command: string, cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -67,8 +101,8 @@ export class NativeArticleRepo implements ArticleRepo {
     }
     for (let index = 0; index < articles.length; index += BATCH) {
       await call('store_upsert', {
-        feedId,
-        articles: articles.slice(index, index + BATCH),
+        feedId: wellFormed(feedId),
+        articles: articles.slice(index, index + BATCH).map(safeArticle),
         // The first chunk clears the feed only when the caller asked to replace.
         mode: index === 0 ? mode : 'merge',
       });
@@ -76,19 +110,23 @@ export class NativeArticleRepo implements ArticleRepo {
   }
 
   setRead(ids: string[], read: boolean): Promise<void> {
-    return call('store_set_read', { ids, read });
+    return call('store_set_read', { ids: ids.map(wellFormed), read });
   }
 
   setStarred(ids: string[], starred: boolean): Promise<void> {
-    return call('store_set_starred', { ids, starred });
+    return call('store_set_starred', { ids: ids.map(wellFormed), starred });
   }
 
   replaceReadIds(ids: Record<string, true>): Promise<void> {
-    return call('store_replace_read_ids', { ids });
+    return call('store_replace_read_ids', {
+      ids: Object.fromEntries(Object.keys(ids).map((id) => [wellFormed(id), true])),
+    });
   }
 
   replaceStarredIds(ids: Record<string, true>): Promise<void> {
-    return call('store_replace_starred_ids', { ids });
+    return call('store_replace_starred_ids', {
+      ids: Object.fromEntries(Object.keys(ids).map((id) => [wellFormed(id), true])),
+    });
   }
 
   removeFeed(feedId: string): Promise<void> {
@@ -122,11 +160,11 @@ export class NativeArticleRepo implements ArticleRepo {
   }
 
   getMeta(key: string): Promise<string | null> {
-    return call<string | null>('store_meta_get', { key });
+    return call<string | null>('store_meta_get', { key: wellFormed(key) });
   }
 
   setMeta(key: string, value: string): Promise<void> {
-    return call('store_meta_set', { key, value });
+    return call('store_meta_set', { key: wellFormed(key), value: wellFormed(value) });
   }
 
   stats(): Promise<RepoStats> {
