@@ -160,24 +160,24 @@
 
 **Files:**
 - Modify: `src-tauri/Cargo.toml` — add `feed-rs = "2"`, `ammonia = "4"` to the desktop deps; `url` already present
-- Create: `src-tauri/src/feed.rs` — `parse_feed`, `dupe_key`, `to_plain_text`, `normalise`
-- Modify: `src-tauri/src/fetch.rs` — add `fetch_and_parse(url, etag, last_modified, feed_id)` that fetches and parses in one command, so feed XML does not cross the IPC boundary
-- Modify: `src-tauri/src/lib.rs` — register `parse_feed` and `fetch_and_parse`
-- Modify: `src/lib/fetchFeed.ts` — native branch calls `parse_feed`; web branch unchanged
+- Create: `src-tauri/src/feed.rs` — `parse_feed`, feed metadata, article normalisation and the sanitizer allowlist
+- Modify: `src-tauri/src/lib.rs` — register `parse_feed`
+- Modify: `src/lib/fetchFeed.ts` — after the native fetch yields a 200, send the XML to `parse_feed`; the web/Android branch keeps `rss-parser`
 - Create: `#[cfg(test)] mod tests` in `src-tauri/src/feed.rs`; read fixtures from `../public/fixtures/*.xml` via `CARGO_MANIFEST_DIR`
-- Modify: `src/lib/fetchFeed.test.ts` — assert the native branch is used on desktop
+- Create: `src/lib/fetchFeed.native.test.ts` — native branch and error wrapping
 
 **Interfaces:**
 - Produces: `parse_feed(xml: String, feed_id: String, base_url: Option<String>) -> Result<ParsedFeed, String>`, with `ParsedFeed { feed: FeedMeta, articles: Vec<Article> }` and `#[serde(rename_all = "camelCase")]`.
-- Produces: `fetch_and_parse(url: String, etag: Option<String>, last_modified: Option<String>, feed_id: String) -> Result<FetchParsed, String>`, where `FetchParsed { feed: FeedMeta, articles: Vec<Article>, etag: Option<String>, last_modified: Option<String>, final_url: String, not_modified: bool }`.
 - `Article` fields: `id`, `feedId`, `title`, `link`, `summary`, `contentHtml`, `searchText`, `author`, `publishedAt`, `thumbnail`, `youtubeId`, `audioUrl`, `audioType`.
 
-- [ ] **Step 1: Write failing parity tests.** Add a small RSS 2.0, an Atom and a JSON Feed fixture (or reuse `public/fixtures`); assert: guid precedence, date clamped to now, first image as thumbnail, audio enclosure, YouTube id, summary is plain text, `text` has no tags, relative URLs resolved. Add a hostile fixture with `<script>`, `<iframe>`, `<form>`, `onerror`, `<geolocation>`; assert none survive and `<p>`, `<img>`, `<a>` do.
-- [ ] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL.
-- [ ] **Step 3: Implement `feed.rs`.** Map `feed-rs` entries to `Article`; compute ids exactly like `articleId` in `src/lib/feedParser.ts`; compute `dupe_key` as SHA-256 of lowercased title + link with tracking params removed; build `searchText` and `summary` with the same rules; configure `ammonia` with the allowlist in `sanitize.ts` (`a, article, ... video, track`; attributes `href, src, srcset, ... aria-*`), `url_relative` against `base_url`, and forbidden `script/style/iframe/object/embed/form/input/button/noscript/template`. Use `ammonia` only on `content_html`; `text` is produced from it.
-- [ ] **Step 4: Wire the native fetch path.** In `fetchFeed.ts`, replace the desktop `fetch_feed` call with `fetch_and_parse`; a 304 keeps `notModified` and never enters the parser. Keep `fetchYouTubeChannelFeed`, Telegram and Reddit on the JS path because they produce non-XML sources.
-- [ ] **Step 5: Verify** — `cargo test --manifest-path src-tauri/Cargo.toml`, `npm run typecheck`, `npm run test:unit`; desktop manual check with a real feed that images, audio and relative links render.
-- [ ] **Step 6: Commit** — `feat: parse and sanitise feeds in rust on desktop`
+- [x] **Step 1: Write failing parity tests.** Reuse `public/fixtures`; assert guid precedence, date clamped to now, first image as thumbnail, audio enclosure, YouTube id, summary is plain text, `text` has no tags, relative URLs resolved. Add a hostile feed with `<script>`, `<iframe>`, `<form>`, `onerror`, `<geolocation>`; assert none survive and `<p>`, `<img>`, `<a>` do.
+- [x] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL.
+- [x] **Step 3: Implement `feed.rs`.** Map `feed-rs` entries to `Article`; compute ids exactly like `articleId` in `src/lib/feedParser.ts` (FNV-1a over UTF-16, YouTube id first); build `searchText` and `summary` with the same rules; configure `ammonia` with the allowlist in `sanitize.ts`, `url_relative` against the feed URL. A sentinel id generator makes feeds without a guid fall back to the same link/title identity as the web parser. `content_html` is sanitised at ingestion; the render still sanitises defensively.
+- [x] **Step 4: Wire the native fetch path.** `fetchFeed.ts` keeps `fetch_feed` for retrieval and calls `parse_feed` after a 200; a 304 keeps `notModified` and never enters the parser. Telegram, Reddit and the YouTube Data API stay on the JS path; plain YouTube XML feeds use Rust.
+- [x] **Step 5: Verify** — `cargo test --manifest-path src-tauri/Cargo.toml` (35 tests), `npm run check` (180 tests), `npm run build`. Desktop IPC smoke through WebView2 CDP: `parse_feed` returned one article, resolved `/x.png` to `https://example.com/x.png`, removed `<script>` and `javascript:`, and produced `f1-702bad82`, identical to the JS `articleId` for the same guid.
+- [x] **Step 6: Commit** — `feat: parse and sanitise feeds in rust on desktop`
+
+**Completion note:** a full feed refresh was not driven through the UI; the command and parser were exercised directly in the running production-protocol build through CDP. The next desktop launch will refresh feeds normally with the Rust path.
 
 ### Task 5: Retention, duplicate collapsing and indexed counts
 
