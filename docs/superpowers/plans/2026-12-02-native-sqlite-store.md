@@ -205,28 +205,31 @@
 ### Task 6: Paged list, counts and native search in the UI
 
 **Files:**
-- Modify: `src/hooks/useVisibleArticles.ts` — async page state, `loadMore`, abort stale queries
-- Create: `src/lib/repo/page.ts` — pure page/query-token helpers, so they can be tested without a React hook
-- Create: `src/lib/repo/page.test.ts`
-- Modify: `src/components/ArticleList.tsx` — back the existing "Load more" button with `offset/limit`
-- Modify: `src/store/store.ts` — native hydrate loads `counts()` instead of every article; `refreshFeed` upserts without an in-memory merge; keep `selectArticles`/`unreadCount` for the web backend only
-- Modify: `src/components/Sidebar.tsx` — unread counts from `feedCounts`
-- Modify: `src/components/ArticleOverlay.tsx`, `src/components/MarkReadMenu.tsx` — previous/next and "mark all visible" use `repo.ids(...)`, not the loaded page
-- Modify: `src/lib/repo/web.ts`, `src/lib/repo/native.ts` — identical page/id/count semantics
-- Modify: `src/lib/search.ts` — no change; still used by web
+- Modify: `src/hooks/useVisibleArticles.ts` — native page state, in-flight token, shared result object
+- Create: `src/hooks/visibleArticlesContext.ts` — one paged view shared by list, toolbar and reader
+- Create: `src/lib/viewQuery.ts` — current view → `ListQuery`, including folder scope and search-all
+- Modify: `src/components/ArticleList.tsx` — render loaded pages, fetch the next page at the window edge
+- Modify: `src/store/store.ts` — native hydrate loads `counts()` instead of every article; page/article cache, on-demand `ensureArticle`, `exportAllArticles`, debounced feed counts
+- Modify: `src/components/TopBar.tsx`, `src/components/Sidebar.tsx` — totals/unread from the paged view and `feedCounts`
+- Modify: `src/components/ArticleOverlay.tsx`, `src/components/MarkReadMenu.tsx`, `src/App.tsx` — navigation and bulk actions use the scoped id list, not only the loaded page
+- Modify: `src/lib/repo/*` — add `get(id)` and `before` to the query; native `store_get`/`store_before`
+- Modify: `src/lib/backups.ts`, `src/components/DataDialog.tsx` — full export goes through `store.exportAllArticles()`
 
 **Interfaces:**
-- Consumes: `ArticleRepo.list`, `ArticleRepo.ids`, `ArticleRepo.counts`.
+- Consumes: `ArticleRepo.list`, `ArticleRepo.ids`, `ArticleRepo.get`, `ArticleRepo.counts`.
 - Produces:
-  - `useVisibleArticles(...)` returns `{ items, total, loading, hasMore, loadMore }`; page size 100; a new query resets the offset and cancels the in-flight one.
-  - `store.feedCounts: Record<string, { total: number; unread: number }>` refreshed after hydrate, refresh, read/star and prune.
+  - `useVisibleArticles(...)` returns `{ items, ids, total, unread, loading, hasMore, loadMore }`; page size 100; a new query resets the offset and cancels the in-flight response.
+  - `store.feedCounts: Record<string, { total, unread }>` filled on native hydrate and refreshed after bursts of changes.
   - `MarkReadMenu` marks every id matching the current view (the old "all visible" meaning), not only the loaded page.
+  - The reader overlay fetches an article by id when history opens one that is not in the page cache.
 
-- [ ] **Step 1: Write failing tests** in `src/lib/repo/page.test.ts` and extend `src/lib/repo/web.test.ts`: page boundaries (0–100, 100–200), `total` unchanged across pages, `ids` returns the same set as an unpaged `list`, `counts` groups by feed, query reset, stale response ignored, and the web adapter returning the same pages as the current selector.
-- [ ] **Step 2: Run** — `npx vitest run` → FAIL.
-- [ ] **Step 3: Implement.** Native hydrate stops calling `exportAll()` and fills `feedCounts`; it still calls `readIds()`/`starredIds()` so the UI keeps its O(1) flags. `refreshFeed` upserts new articles and refreshes counts from `repo.counts()`. `selectArticles`/`unreadCount` stay for web and tests. Debounce typing 150 ms; use a monotonically increasing request token. Keep the current empty state and "Load more" copy. `ArticleOverlay` loads the scoped id list once and asks the repo for the neighbouring article when the index crosses the loaded page.
-- [ ] **Step 4: Verify** — `npm run typecheck`, `npm run test:unit`, `npm run build`; with `npm run dev`, `npm run test:e2e` green plus one assertion that "Load more" appends without duplicates and that "mark all visible" marks articles beyond the first page.
-- [ ] **Step 5: Commit** — `feat: page, count and search articles through the storage backend`
+- [x] **Step 1: Write failing tests** in `src/lib/repo` and extend `src/lib/repo/web.test.ts`: `ids` matches an unpaged `list`, `counts` groups by feed, `before` filters by date, `get` returns a full article, page boundaries and `total`.
+- [x] **Step 2: Run** — `npx vitest run` and `cargo test` → new tests FAIL.
+- [x] **Step 3: Implement.** Native hydrate stops calling `exportAll()` and fills `feedCounts`; it still calls `readIds()`/`starredIds()`. `refreshFeed` merges new articles through the repo and bumps `articlesRevision`. `selectArticles`/`unreadCount` remain for web and as a fallback. A request token drops stale pages. The list renders 30 rows from the loaded 100 and fetches the next backend page at the edge.
+- [x] **Step 4: Verify** — `npm run check` (186 tests, 36 Rust), `npm run build`, e2e 180/180. Desktop CDP against the real 47,234-article database: top bar showed 46,198 after duplicate collapsing, 30 rendered rows with "Load more (70 remaining)", opening a card announced "Article 1 of 46198", next loaded an article not in the page, the second backend page appeared after growing the window, and a native FTS search for "valletta" returned one article.
+- [x] **Step 5: Commit** — `feat: page and count articles through the storage backend`
+
+**Completion note:** the one paged view lives in a React context so the list, toolbar, reader and bulk menu share a single query. The cache is deliberately small: only fetched pages plus on-demand reader articles. Full backup export bypasses it and asks the repository for everything.
 
 ### Task 7: Backups, e2e split, performance record and release
 
