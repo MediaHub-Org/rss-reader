@@ -82,6 +82,8 @@
   - `store_upsert(db, feed_id: String, articles: Vec<Article>, mode: String) -> Result<(), String>`
   - `store_set_read(db, ids: Vec<String>, read: bool) -> Result<(), String>`
   - `store_set_starred(db, ids: Vec<String>, starred: bool) -> Result<(), String>`
+  - `store_replace_read_ids(db, ids: HashMap<String, bool>) -> Result<(), String>`
+  - `store_replace_starred_ids(db, ids: HashMap<String, bool>) -> Result<(), String>`
   - `store_remove_feed(db, feed_id: String) -> Result<(), String>`
   - `store_prune(db, feed_id: String, keep: i64) -> Result<usize, String>`
   - `store_export_all(db) -> Result<HashMap<String, Vec<Article>>, String>`
@@ -97,7 +99,7 @@
 - `store_list` omits `searchText` from each item (search runs in SQL); `store_export_all` keeps it for backups.
 - Schema exactly as the spec: `articles` (TEXT id, explicit rowid primary key), four indexes, `articles_fts` external-content FTS5 with the `trigram` tokenizer and triggers, `meta`, `PRAGMA user_version = 1`.
 
-- [ ] **Step 1: Write failing Rust tests**:
+- [x] **Step 1: Write failing Rust tests**:
   - `creates_the_schema_once` → `open_in_memory`, `migrate` twice, `user_version = 1`, table and FTS exist.
   - `upsert_twice_keeps_one_row` → same id twice updates title and count stays 1.
   - `fts_finds_substrings_and_phrases` → insert rows including `trust` and `rust`; `MATCH 'rust'` returns both (trigram substring), `"sqlite wal"` returns the expected ids; a 2-character query falls back to `instr`.
@@ -111,12 +113,14 @@
   - `remove_feed_drops_articles_and_state` → deleting a feed removes its rows from both tables, leaving other feeds intact.
   - `rejects_out_of_range_limits` → `limit = 0 / 10_000`, negative `offset` → error, not a panic.
   - `reopen_after_an_uncheckpointed_write` → write, drop the connection without checkpoint, reopen and read the row.
-- [ ] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL (module not found).
-- [ ] **Step 3: Implement `db.rs`.** Open with the WAL pragmas from the spec; `migrate` is idempotent; set `journal_size_limit`; create `meta`. Keep SQL in constants, one per version, like Turbo's `db.rs`.
-- [ ] **Step 4: Implement `store.rs`.** `list` builds the WHERE clause from `feedIds`/`filter`/`query`, joins `article_state` for read/starred, applies options, then `ORDER BY` + `LIMIT/OFFSET`; `total` uses the same predicate without paging. `ids` reuses the predicate and returns ids only (no paging). `counts` groups by `feed_id` over the join. Quote each search term for FTS so user punctuation is not syntax; fall back to `instr` on a malformed query or a query shorter than 3 characters. `upsert` uses `INSERT ... ON CONFLICT(id) DO UPDATE` and computes `dupe_key` when the caller does not send one; `mode = replace` deletes the feed's rows first inside a transaction. `set_read`/`set_starred` upsert into `article_state`, preserving the other flag and deriving `feed_id` from the `f<8 hex>-<8 hex>` id (tested). `prune` deletes the retained-out article rows and their `article_state` rows, never starred ones. `clear(keep_state = true)` deletes articles but keeps state; `remove_feed` deletes both. `export_all` streams by feed. `import_all` runs in a transaction per batch. `read_ids`/`starred_ids` read from `article_state`. `meta_get`/`meta_set` back `meta`. Clamp limits before touching SQL.
-- [ ] **Step 5: Register commands** in `lib.rs` behind `#[cfg(desktop)]`; manage `Db` after creating the window. Mobile builds must not reference `rusqlite`.
-- [ ] **Step 6: Run** — `npm run check:desktop` (fmt, clippy `-D warnings`, tests) and `cargo build --manifest-path src-tauri/Cargo.toml`.
-- [ ] **Step 7: Commit** — `feat: add the sqlite article store to the desktop backend`
+- [x] **Step 2: Run** — `cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture` → FAIL (module not found).
+- [x] **Step 3: Implement `db.rs`.** Open with the WAL pragmas from the spec; `migrate` is idempotent; set `journal_size_limit`; create `meta`. Keep SQL in constants, one per version, like Turbo's `db.rs`.
+- [x] **Step 4: Implement `store.rs`.** `list` builds the WHERE clause from `feedIds`/`filter`/`query`, joins `article_state` for read/starred, applies options, then `ORDER BY` + `LIMIT/OFFSET`; `total` uses the same predicate without paging. `ids` reuses the predicate and returns ids only (no paging). `counts` groups by `feed_id` over the join. Quote each search term for FTS so user punctuation is not syntax; fall back to `instr` on a malformed query or a query shorter than 3 characters. `upsert` uses `INSERT ... ON CONFLICT(id) DO UPDATE` and computes `dupe_key` when the caller does not send one; `mode = replace` deletes the feed's rows first inside a transaction. `set_read`/`set_starred` upsert into `article_state`, preserving the other flag and deriving `feed_id` from the `f<8 hex>-<8 hex>` id (tested). `prune` deletes the retained-out article rows and their `article_state` rows, never starred ones. `clear(keep_state = true)` deletes articles but keeps state; `remove_feed` deletes both. `export_all` streams by feed. `import_all` runs in a transaction per batch. `read_ids`/`starred_ids` read from `article_state`. `meta_get`/`meta_set` back `meta`. Clamp limits before touching SQL.
+- [x] **Step 5: Register commands** in `lib.rs` behind `#[cfg(desktop)]`; manage `Db` after creating the window. Mobile builds must not reference `rusqlite`.
+- [x] **Step 6: Run** — `npm run check:desktop` (fmt, clippy `-D warnings`, tests) and `cargo build --manifest-path src-tauri/Cargo.toml`.
+- [x] **Step 7: Commit** — `feat: add the sqlite article store to the desktop backend`
+
+**Completion note:** `OnceLock` replaced `LazyLock` in `store.rs` because the crate keeps `rust-version = "1.77"`. The desktop database has two tables (`articles`, `article_state`) so clearing the cache keeps read/star history, and the full-text index uses the trigram tokenizer, verified by tests for substrings shorter than a word.
 
 ### Task 3: Native adapter, one-time migration and rollback
 
