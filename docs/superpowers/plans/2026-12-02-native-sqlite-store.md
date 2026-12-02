@@ -233,6 +233,10 @@
 
 ### Task 7: Backups, e2e split, performance record and release
 
+**Progress (2026-12-02):** full export now asks the repository for 500 articles at a time (`store_list`) instead of sending 47k through one IPC payload; automatic snapshots and manual export use `store.exportAllArticles()`. Data/About storage size comes from `repo.stats()` (SQLite bytes on desktop). Remaining: split the e2e script, verify the PWA and APK, write the performance table, soak one release and tag it.
+
+**Measured on the real library:** 47,234 articles / 346 feeds / 20,000 read; SQLite 647,479,296 bytes; first native page 30 rows with "Load more (70 remaining)"; top bar 46,198 after duplicate collapsing; reader announces "Article 1 of 46198" and loads the next article on demand; native FTS query returns in the same interaction.
+
 **Files:**
 - Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion
 - Modify: `src/components/settings/DataPanel.tsx` — sizes from `repo.stats()`; "clear cached articles" calls `repo.clear()`
