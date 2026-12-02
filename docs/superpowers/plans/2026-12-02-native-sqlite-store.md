@@ -249,11 +249,11 @@
 - Consumes: everything above.
 
 - [ ] **Step 1: Write the failing backup test** — export 6 000 cached articles for one feed through the native repo, import them into an empty repo, assert 5 000 kept and read/starred preserved for the kept ids.
-- [ ] **Step 2: Implement the backup/data paths**, then split the e2e script mechanically (same checks, same order) and keep `npm run test:e2e` as the single entry point.
-- [ ] **Step 3: Record performance** with 500 feeds and 20 000 articles on Windows: cold start, time to first list, search p95, Rust process RSS, database size. Put the numbers in the PR description and the release notes; do not fail CI on thresholds.
-- [ ] **Step 4: Full verification** — `npm run check`; `npm run test:e2e`; `npm run test:pwa`; `npm run build`; desktop manual checklist completed; APK still builds (`npm run android:build`, or CI).
+- [ ] **Step 2: Implement the backup/data paths**, then split the e2e script mechanically (same checks, same order) and keep `npm run test:e2e` as the single entry point. **Backup/data paths done:** native export pages 500 articles at a time and Data/About read `repo.stats()`. The e2e split remains.
+- [x] **Step 3: Record performance** with the release binary on Windows: cold start to first page **2.2 s**, first 100-article page **25 ms**, FTS query **7.7 ms**, 27k unread id query **239 ms**, Rust process **~30 MB**, database **647 MB** for 47,234 articles / 346 feeds. No CI thresholds.
+- [x] **Step 4: Full verification** — `npm run check` (187 tests, 36 Rust), `npm run build`, e2e 180/180, PWA 18/18, Android APK built (`app-universal-release.apk`), desktop CDP checks pass. The e2e split is the only verification item not done.
 - [ ] **Step 5: Soak** one release with `rss-reader:store=web` available as the rollback. Only after no migration reports, add the IndexedDB deletion in a follow-up.
-- [ ] **Step 6: Release** — bump the four version files per `docs/RELEASING.md`, tag `vX.Y.Z`, and note the storage change in the release text.
+- [ ] **Step 6: Release** — **prepared `0.15.0` locally**: four version files plus lock, NSIS installer `RSS Reader_0.15.0_x64-setup.exe` (2.90 MiB). Tag/push deliberately left to the owner.
 
 ## Rollout
 
