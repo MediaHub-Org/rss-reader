@@ -216,17 +216,28 @@ export async function loadArticles(feedId: string): Promise<Article[]> {
 
 export async function loadAllArticles(): Promise<Record<string, Article[]>> {
   try {
-    const db = await openDb();
-    const rows = await new Promise<Array<{ feedId: string; articles: Article[] }>>((resolve, reject) => {
+    return await loadAllArticlesStrict();
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Same read as `loadAllArticles`, but rejects instead of returning `{}` when
+ * IndexedDB cannot be opened. The one-time migration must not write its marker
+ * over a cache that was merely unavailable that launch.
+ */
+export async function loadAllArticlesStrict(): Promise<Record<string, Article[]>> {
+  const db = await openDb();
+  const rows = await new Promise<Array<{ feedId: string; articles: Article[] }>>(
+    (resolve, reject) => {
       const tx = db.transaction(STORE, 'readonly');
       const req = tx.objectStore(STORE).getAll();
       req.onsuccess = () => resolve(req.result ?? []);
       req.onerror = () => reject(req.error);
-    });
-    return Object.fromEntries(rows.map((row) => [row.feedId, row.articles]));
-  } catch {
-    return {};
-  }
+    }
+  );
+  return Object.fromEntries(rows.map((row) => [row.feedId, row.articles]));
 }
 
 export async function removeArticles(feedId: string): Promise<void> {

@@ -593,6 +593,8 @@ const es: Record<string, string> = {
   'Import failed': 'Error al importar',
   'Backup restored': 'Copia restaurada',
   'Backup failed': 'Error en la copia',
+  'Could not open the desktop library. Using the previous article cache.':
+    'No se pudo abrir la biblioteca de escritorio. Se usa la caché de artículos anterior.',
 };
 
 let locale: UiLocale = 'en';

@@ -121,8 +121,10 @@ use OPML or a full backup to move subscriptions and state.
 The feed context menu can edit a source's name, group and feed link in one dialog;
 changing the link resets that source's cached articles and read state.
 
-**Privacy.** No sync service, account or telemetry. Everything is stored in
-`localStorage` and IndexedDB on this device. The web/PWA build only contacts feeds and
+**Privacy.** No sync service, account or telemetry. Everything is stored on
+this device: desktop keeps articles, read/starred state and the search index in
+a local SQLite file, while the web/PWA and Android builds use `localStorage` and
+IndexedDB. The web/PWA build only contacts feeds and
 the configured proxy; the desktop build fetches feeds from Rust with HTTPS-first,
 SSRF/private-host blocking and a 5 MB response cap.
 
@@ -176,8 +178,13 @@ process is documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## How it works
 
-- **Storage:** `localStorage` for preferences, subscriptions, read/starred IDs and rules;
-  IndexedDB for cached articles, with a quota guard that evicts cache before state.
+- **Storage:** desktop keeps cached articles, read/starred state and the FTS5
+  search index in a SQLite database (WAL) in the app data folder. Preferences,
+  subscriptions and rules stay in `localStorage` on every build; the web/PWA and
+  Android builds keep articles in IndexedDB with a quota guard that evicts cache
+  before state. If the desktop database cannot be opened, the app falls back to
+  the previous IndexedDB cache and says so; setting
+  `localStorage['rss-reader:store'] = 'web'` forces that path.
 - **Fetching:** the web build tries a direct fetch, then the app's own local `/proxy`
   (or `VITE_PROXY_URL`). There is no third-party proxy: feed URLs only reach the feed's
   own origin. The desktop build makes one native Rust request with validators and

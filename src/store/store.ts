@@ -27,6 +27,8 @@ import { plural, resolveLocale, setLocale, t } from '../lib/i18n';
 import { applyRulesToArticles, idMap } from '../lib/rules';
 import { normalizeFeedUrl } from '../lib/url';
 import { getArticleRepo } from '../lib/repo';
+import { migrateFromIndexedDb } from '../lib/repo/migrate';
+import { WebArticleRepo } from '../lib/repo/web';
 import type { ArticleRepo } from '../lib/repo/types';
 import {
   loadFeeds,
@@ -36,7 +38,9 @@ import {
   saveFeeds,
   saveFolders,
   savePreferences,
+  saveReadIds,
   saveRules,
+  saveStarredIds,
 } from '../lib/storage';
 
 const HYDRATED_ARTICLE_LIMIT = 500;
@@ -88,6 +92,8 @@ export class Store {
   private refreshing = new Set<string>();
   /** Article/read/star persistence. Set once hydration has picked a backend. */
   private repo: ArticleRepo | null = null;
+  /** Debounced copy of read/star state for the IndexedDB rollback path. */
+  private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -109,14 +115,21 @@ export class Store {
       saveFolders(this.state.folders);
       saveRules(this.state.rules);
       savePreferences(this.state.prefs);
-      const repo = this.repo;
-      if (repo) {
-        void Promise.all(
-          Object.entries(this.state.articles).map(([feedId, articles]) =>
-            repo.upsert(feedId, articles, 'replace')
-          )
-        );
-      }
+    }, 400);
+  }
+
+  /**
+   * Native storage is authoritative, but keeping the old localStorage maps
+   * current means `rss-reader:store=web` (or a failed desktop database) still
+   * opens with the latest read/star state instead of a stale copy.
+   */
+  private mirrorNativeState(): void {
+    if (this.repo?.backend !== 'native') return;
+    if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      saveReadIds(this.state.readIds);
+      saveStarredIds(this.state.starredIds);
     }, 400);
   }
 
@@ -187,13 +200,30 @@ export class Store {
     const rules = loadRules();
 
     const repo = await getArticleRepo();
-    this.repo = repo;
-    await repo.init();
+    let activeRepo: ArticleRepo = repo;
+    try {
+      await activeRepo.init();
+      if (activeRepo.backend === 'native') {
+        await migrateFromIndexedDb(activeRepo);
+      }
+    } catch (err) {
+      // Keep the app usable: the previous cache is still in IndexedDB, and the
+      // native marker was not written, so the next launch retries SQLite.
+      console.error('Could not open the native article store', err);
+      activeRepo = new WebArticleRepo();
+      await activeRepo.init();
+      this.repo = activeRepo;
+      this.notify(
+        'error',
+        t('Could not open the desktop library. Using the previous article cache.')
+      );
+    }
+    this.repo = activeRepo;
 
     const [cached, readIds, starredIds] = await Promise.all([
-      repo.exportAll(),
-      repo.readIds(),
-      repo.starredIds(),
+      activeRepo.exportAll(),
+      activeRepo.readIds(),
+      activeRepo.starredIds(),
     ]);
 
     this.update({ prefs, feeds, folders, readIds, starredIds, rules });
@@ -210,7 +240,7 @@ export class Store {
       articles[feedId] = normalized;
     }
     if (repaired.length) {
-      void Promise.all(repaired.map(([feedId, list]) => repo.upsert(feedId, list, 'replace')));
+      void Promise.all(repaired.map(([feedId, list]) => activeRepo.upsert(feedId, list, 'replace')));
     }
 
     const feedState: Record<string, FeedState> = {};
@@ -220,6 +250,7 @@ export class Store {
     }
 
     this.update({ articles, feedState, hydrated: true });
+    this.mirrorNativeState();
 
     if (feeds.length && prefs.refreshInterval !== 'manual') {
       await this.refreshAll({ silent: true });
@@ -1105,6 +1136,7 @@ export class Store {
     const count = Object.keys(readIds).length;
     this.update({ readIds: merged });
     void this.repo?.setRead(Object.keys(readIds), true);
+    this.mirrorNativeState();
     return count;
   }
 
@@ -1113,6 +1145,7 @@ export class Store {
     const next = { ...readIds };
     this.update({ readIds: next });
     void this.repo?.replaceReadIds(next);
+    this.mirrorNativeState();
     return Object.keys(next).length;
   }
 
@@ -1127,6 +1160,7 @@ export class Store {
     }
     this.update({ starredIds: next });
     void this.repo?.setStarred(articleIds, starred);
+    this.mirrorNativeState();
   }
 
   toggleStar(articleId: string): void {
@@ -1137,6 +1171,7 @@ export class Store {
     const merged = { ...this.state.starredIds, ...starredIds };
     this.update({ starredIds: merged });
     void this.repo?.setStarred(Object.keys(starredIds), true);
+    this.mirrorNativeState();
     return Object.keys(starredIds).length;
   }
 
@@ -1144,6 +1179,7 @@ export class Store {
     const next = { ...starredIds };
     this.update({ starredIds: next });
     void this.repo?.replaceStarredIds(next);
+    this.mirrorNativeState();
     return Object.keys(next).length;
   }
 
@@ -1207,6 +1243,7 @@ export class Store {
       this.update({ readIds, starredIds });
       void this.repo?.setRead(applied.readIds, true);
       void this.repo?.setStarred(applied.starredIds, true);
+      this.mirrorNativeState();
     }
     return changed;
   }
@@ -1291,6 +1328,7 @@ export class Store {
     }
     this.update({ readIds: next });
     void this.repo?.setRead(articleIds, read);
+    this.mirrorNativeState();
   }
 
   toggleRead(articleId: string): void {
