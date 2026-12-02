@@ -198,6 +198,22 @@ describe('WebArticleRepo', () => {
     });
   });
 
+  it('hides duplicate stories when asked', async () => {
+    const repo = await repoWith(
+      [
+        'f1',
+        [article('a1', 'f1', 3, { title: 'Same story', link: 'https://example.com/story?utm_source=a' })],
+      ],
+      [
+        'f2',
+        [article('b1', 'f2', 1, { title: 'Same story', link: 'https://example.com/story/' })],
+      ]
+    );
+
+    expect((await repo.list({})).total).toBe(2);
+    expect((await repo.list({ hideDuplicates: true })).items.map((a) => a.id)).toEqual(['a1']);
+  });
+
   it('prunes to the newest N and never drops a starred article', async () => {
     const repo = await repoWith([
       'f1',

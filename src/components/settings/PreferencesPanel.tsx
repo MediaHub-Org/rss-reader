@@ -86,6 +86,12 @@ export function PreferencesPanel() {
           checked={state.prefs.embedMedia}
           onChange={(embedMedia) => store.setPreferences({ embedMedia })}
         />
+        <Toggle
+          label={t('Hide duplicate articles')}
+          hint={t('Show one copy when the same story arrives through several feeds.')}
+          checked={state.prefs.hideDuplicates}
+          onChange={(hideDuplicates) => store.setPreferences({ hideDuplicates })}
+        />
       </section>
 
       <section className="settings-section">

@@ -43,6 +43,8 @@ export interface Preferences {
   viewMode: ArticleView;
   /** All articles, unread only, or starred only. */
   articleFilter: ArticleFilter;
+  /** Collapse the same story when it arrives through several feeds. */
+  hideDuplicates: boolean;
   /** Search options, edited from the search field. */
   searchCaseSensitive: boolean;
   searchFullText: boolean;
@@ -87,6 +89,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   embedMedia: true,
   viewMode: 'card',
   articleFilter: 'all',
+  hideDuplicates: true,
   searchCaseSensitive: false,
   searchFullText: true,
   searchRegex: false,
@@ -120,6 +123,8 @@ export interface Feed {
   failures?: number;
   /** Automatic refresh is skipped until this timestamp (ms). */
   nextRetryAt?: number;
+  /** Keep at most this many articles (starred items are never removed). 0 = unlimited. */
+  keepLimit?: number;
 }
 
 export interface Article {

@@ -16,6 +16,7 @@ export function EditFeedDialog({ open, feed, folders, onClose }: EditFeedDialogP
   const [name, setName] = useState(feed?.title ?? '');
   const [url, setUrl] = useState(feed?.url ?? '');
   const [folder, setFolder] = useState(feed?.folder ?? '');
+  const [keepLimit, setKeepLimit] = useState(feed?.keepLimit?.toString() ?? '0');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -24,6 +25,7 @@ export function EditFeedDialog({ open, feed, folders, onClose }: EditFeedDialogP
     setName(feed.title);
     setUrl(feed.url);
     setFolder(feed.folder ?? '');
+    setKeepLimit(feed.keepLimit?.toString() ?? '0');
     setError(null);
     setBusy(false);
   }, [open, feed]);
@@ -32,7 +34,14 @@ export function EditFeedDialog({ open, feed, folders, onClose }: EditFeedDialogP
     if (!feed || busy) return;
     setBusy(true);
     setError(null);
-    const result = await store.updateFeed(feed.id, { title: name, url, folder });
+    const result = await store.updateFeed(feed.id, {
+      title: name,
+      url,
+      folder,
+      keepLimit: Number.isFinite(Number(keepLimit))
+        ? Math.max(0, Math.floor(Number(keepLimit)))
+        : 0,
+    });
     setBusy(false);
     if (!result.ok) {
       setError(result.message ?? t('Could not update that feed.'));
@@ -104,6 +113,24 @@ export function EditFeedDialog({ open, feed, folders, onClose }: EditFeedDialogP
               </option>
             ))}
           </select>
+        </label>
+
+        <label className="field">
+          <span className="field__label">{t('Keep articles')}</span>
+          <input
+            className="input"
+            type="number"
+            min={0}
+            step={1}
+            value={keepLimit}
+            onChange={(event) => {
+              setKeepLimit(event.target.value);
+              setError(null);
+            }}
+          />
+          <span className="field__hint">
+            {t('0 keeps every article. Starred articles are never removed.')}
+          </span>
         </label>
 
         <label className="field">

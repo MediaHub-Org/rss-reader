@@ -1522,11 +1522,12 @@ try {
   );
   const editGroup = await page.inputValue('[role="dialog"] select.input');
   check(
-    'Edit feed dialog exposes name, group and feed link',
-    editValues.length === 2 &&
+    'Edit feed dialog exposes name, keep limit and feed link',
+    editValues.length === 3 &&
       editValues[0] === 'Alpha Feed' &&
+      editValues[1] === '0' &&
       editGroup.length > 0 &&
-      editValues[1].includes('alpha.xml'),
+      editValues[2].includes('alpha.xml'),
     `${editValues.join(' · ')} · ${editGroup}`
   );
   await page.fill('[role="dialog"] input.input >> nth=0', 'Alpha Renamed');

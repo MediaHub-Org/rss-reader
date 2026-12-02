@@ -1,4 +1,5 @@
 import type { Article } from '../../types';
+import { collapseDuplicates } from '../dupe';
 import { articleMatches } from '../search';
 import {
   clearArticleCache,
@@ -29,12 +30,6 @@ function copyAll(all: Record<string, Article[]>): Record<string, Article[]> {
   return Object.fromEntries(
     Object.entries(all).map(([feedId, list]) => [feedId, copyFeed(list)])
   );
-}
-
-/** Strip tracking/query noise so the same story from two feeds collapses. */
-function duplicateKey(article: Article): string | null {
-  const link = article.link?.split(/[?#]/, 1)[0].replace(/\/+$/, '').toLowerCase();
-  return link || null;
 }
 
 function compare(sort: ListQuery['sort']): (a: Article, b: Article) => number {
@@ -279,14 +274,7 @@ export class WebArticleRepo implements ArticleRepo {
     list = [...list].sort(compare(query.sort));
 
     if (query.hideDuplicates) {
-      const seen = new Set<string>();
-      list = list.filter((article) => {
-        const key = duplicateKey(article);
-        if (!key) return true;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+      list = collapseDuplicates(list);
     }
 
     return list;

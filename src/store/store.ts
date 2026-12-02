@@ -21,6 +21,7 @@ import { resolveImportedFeedId } from '../lib/feedId';
 import { isRetryDue, retryDelayMs } from '../lib/backoff';
 import { fetchFeedArticles, FeedFetchError } from '../lib/fetchFeed';
 import { queueNewArticles } from '../lib/notifications';
+import { collapseDuplicates } from '../lib/dupe';
 import { articleMatches } from '../lib/search';
 import { clampFutureDates } from '../lib/articleDates';
 import { plural, resolveLocale, setLocale, t } from '../lib/i18n';
@@ -468,6 +469,7 @@ export class Store {
         ),
       });
       void this.repo?.upsert(feedId, truncated, 'replace');
+      void this.pruneFeed(feedId);
       this.schedulePersist();
       if (options.notify && added > 0) {
         queueNewArticles({
@@ -509,6 +511,33 @@ export class Store {
     } finally {
       this.refreshing.delete(feedId);
     }
+  }
+
+  /** Apply a feed's retention limit after a refresh, keeping starred items. */
+  private async pruneFeed(feedId: string): Promise<void> {
+    const keep = this.state.feeds.find((feed) => feed.id === feedId)?.keepLimit ?? 0;
+    if (keep <= 0) return;
+    const removed = await this.repo?.prune(feedId, keep);
+    if (!removed) return;
+
+    const list = this.state.articles[feedId] ?? [];
+    const sorted = [...list].sort((a, b) => b.publishedAt - a.publishedAt);
+    const kept = new Set(sorted.slice(0, keep).map((article) => article.id));
+    for (const article of list) {
+      if (this.state.starredIds[article.id]) kept.add(article.id);
+    }
+    const next = list.filter((article) => kept.has(article.id));
+    if (next.length === list.length) return;
+
+    const current: FeedState =
+      this.state.feedState[feedId] ?? { status: 'idle', articleCount: 0 };
+    this.update({
+      articles: { ...this.state.articles, [feedId]: next },
+      feedState: {
+        ...this.state.feedState,
+        [feedId]: { ...current, articleCount: next.length },
+      },
+    });
   }
 
   async refreshAll(options: {
@@ -687,7 +716,7 @@ export class Store {
    */
   async updateFeed(
     feedId: string,
-    changes: { title: string; url: string; folder?: string }
+    changes: { title: string; url: string; folder?: string; keepLimit?: number }
   ): Promise<ActionResult> {
     const feed = this.state.feeds.find((f) => f.id === feedId);
     if (!feed) return { ok: false, message: t('Feed not found.') };
@@ -699,6 +728,11 @@ export class Store {
     if (!validated.ok) return { ok: false, message: validated.error };
     const url = validated.url;
     const folder = changes.folder?.trim() || undefined;
+    const keepLimit =
+      typeof changes.keepLimit === 'number' && changes.keepLimit > 0
+        ? Math.floor(changes.keepLimit)
+        : undefined;
+    const limitChanged = (feed.keepLimit ?? undefined) !== keepLimit;
     const urlChanged = url !== feed.url;
 
     const duplicate = this.state.feeds.some(
@@ -711,15 +745,19 @@ export class Store {
     if (
       !urlChanged &&
       title === feed.title &&
-      (feed.folder?.trim() || undefined) === folder
+      (feed.folder?.trim() || undefined) === folder &&
+      !limitChanged
     ) {
       return { ok: true };
     }
 
     if (!urlChanged) {
       this.update({
-        feeds: this.state.feeds.map((f) => (f.id === feedId ? { ...f, title, folder } : f)),
+        feeds: this.state.feeds.map((f) =>
+          f.id === feedId ? { ...f, title, folder, keepLimit } : f
+        ),
       });
+      if (limitChanged) void this.pruneFeed(feedId);
       this.schedulePersist();
       this.notify('success', t('Feed updated'));
       return { ok: true };
@@ -745,6 +783,7 @@ export class Store {
               title,
               url,
               folder,
+              keepLimit,
               siteUrl: undefined,
               iconUrl: undefined,
               description: undefined,
@@ -1002,6 +1041,7 @@ export class Store {
       description?: string;
       iconUrl?: string;
       addedAt?: number;
+      keepLimit?: number;
     }>,
     options: { replace?: boolean; folders?: string[]; skipRefresh?: boolean } = {}
   ): { added: number; updated: number; removed: number; skipped: number } {
@@ -1046,7 +1086,8 @@ export class Store {
         const changed =
           nextTitle !== prev.title ||
           (nextFolder ?? '') !== (prev.folder?.trim() ?? '') ||
-          nextSite !== prev.siteUrl;
+          nextSite !== prev.siteUrl ||
+          (entry.keepLimit ?? undefined) !== prev.keepLimit;
         if (changed) {
           updatedById.set(id, {
             ...prev,
@@ -1055,6 +1096,7 @@ export class Store {
             siteUrl: nextSite,
             description: entry.description ?? prev.description,
             iconUrl: entry.iconUrl ?? prev.iconUrl,
+            keepLimit: entry.keepLimit,
           });
         } else {
           skipped++;
@@ -1071,6 +1113,7 @@ export class Store {
         addedAt: Number.isFinite(entry.addedAt) ? entry.addedAt! : Date.now(),
         description: entry.description,
         iconUrl: entry.iconUrl,
+        keepLimit: entry.keepLimit,
       });
     }
 
@@ -1285,6 +1328,7 @@ export class Store {
       visible[feedId] = clean.slice(0, HYDRATED_ARTICLE_LIMIT);
       await this.repo?.upsert(feedId, clean, 'replace');
     }
+    for (const feedId of Object.keys(visible)) void this.pruneFeed(feedId);
 
     if (!total) {
       if (options.replace) this.update({ articles: {}, feedState: {} });
@@ -1492,5 +1536,5 @@ export function selectArticles(
     default:
       sorted.sort((a, b) => b.publishedAt - a.publishedAt);
   }
-  return sorted;
+  return state.prefs.hideDuplicates ? collapseDuplicates(sorted) : sorted;
 }

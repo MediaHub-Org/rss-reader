@@ -17,6 +17,8 @@ export interface ExportFeed {
   description?: string;
   iconUrl?: string;
   addedAt?: number;
+  /** Per-feed retention limit; not representable in OPML. */
+  keepLimit?: number;
 }
 
 export interface ImportResult {

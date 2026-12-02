@@ -55,6 +55,7 @@ export function exportFullBackup(
       description: f.description,
       iconUrl: f.iconUrl,
       addedAt: f.addedAt,
+      keepLimit: f.keepLimit,
     })),
     folders: collectFolderNames(feeds, folders),
     readIds: Object.keys(readIds),
@@ -97,6 +98,7 @@ function parseBackupPreferences(raw: unknown): Partial<Preferences> | undefined 
   if (typeof raw.searchFullText === 'boolean') out.searchFullText = raw.searchFullText;
   if (typeof raw.searchRegex === 'boolean') out.searchRegex = raw.searchRegex;
   if (typeof raw.sidebarCollapsed === 'boolean') out.sidebarCollapsed = raw.sidebarCollapsed;
+  if (typeof raw.hideDuplicates === 'boolean') out.hideDuplicates = raw.hideDuplicates;
   if (typeof raw.closeToTray === 'boolean') out.closeToTray = raw.closeToTray;
   if (typeof raw.notifyNewArticles === 'boolean') out.notifyNewArticles = raw.notifyNewArticles;
   if (typeof raw.startAtLogin === 'boolean') out.startAtLogin = raw.startAtLogin;
@@ -218,6 +220,7 @@ export function parseJsonBackup(text: string): ImportResult {
     if (rawId) idMap.set(rawId, id);
 
     const addedAt = Number(entry.addedAt);
+    const rawKeepLimit = Number(entry.keepLimit);
     feeds.push({
       id,
       url,
@@ -227,6 +230,10 @@ export function parseJsonBackup(text: string): ImportResult {
       description: stringValue(entry.description),
       iconUrl: stringValue(entry.iconUrl),
       addedAt: Number.isFinite(addedAt) ? addedAt : undefined,
+      keepLimit:
+        Number.isFinite(rawKeepLimit) && rawKeepLimit > 0
+          ? Math.floor(rawKeepLimit)
+          : undefined,
     });
   }
 

@@ -126,10 +126,11 @@ describe('full JSON backup', () => {
     ...DEFAULT_PREFERENCES,
     theme: 'dark',
     sidebarWidth: 420,
+    hideDuplicates: false,
     youtubeApiKey: 'secret-key',
   };
   const feeds = [
-    feed({ title: 'Alpha', folder: 'News' }),
+    feed({ title: 'Alpha', folder: 'News', keepLimit: 25 }),
     feed({ id: 'f2', url: 'https://beta.example/feed', title: 'Beta' }),
   ];
   const articles = { f1: [article()] };
@@ -155,6 +156,8 @@ describe('full JSON backup', () => {
     expect(data.preferences.syncServer).toBeUndefined();
     expect(data.preferences.syncUsername).toBeUndefined();
     expect(data.preferences.theme).toBe('dark');
+    expect(data.preferences.hideDuplicates).toBe(false);
+    expect(data.feeds[0].keepLimit).toBe(25);
     expect(data.folders).toEqual(['Empty', 'News']);
     expect(data.rules).toEqual([rule()]);
   });
@@ -178,6 +181,8 @@ describe('full JSON backup', () => {
     expect(parsed.starredIds).toEqual({ 'f1-a1': true });
     expect(parsed.rules).toEqual([rule()]);
     expect(parsed.preferences?.theme).toBe('dark');
+    expect(parsed.preferences?.hideDuplicates).toBe(false);
+    expect(parsed.feeds.find((entry) => entry.title === 'Alpha')?.keepLimit).toBe(25);
   });
 
   it('ignores legacy sync fields in an old backup', () => {

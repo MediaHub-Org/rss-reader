@@ -593,6 +593,12 @@ const es: Record<string, string> = {
   'Import failed': 'Error al importar',
   'Backup restored': 'Copia restaurada',
   'Backup failed': 'Error en la copia',
+  'Keep articles': 'Conservar artículos',
+  '0 keeps every article. Starred articles are never removed.':
+    '0 conserva todos los artículos. Los destacados nunca se borran.',
+  'Hide duplicate articles': 'Ocultar artículos duplicados',
+  'Show one copy when the same story arrives through several feeds.':
+    'Muestra una sola copia cuando la misma noticia llega por varias fuentes.',
   'Could not open the desktop library. Using the previous article cache.':
     'No se pudo abrir la biblioteca de escritorio. Se usa la caché de artículos anterior.',
 };
