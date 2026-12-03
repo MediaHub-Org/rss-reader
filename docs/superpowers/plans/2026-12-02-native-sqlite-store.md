@@ -233,9 +233,13 @@
 
 ### Task 7: Backups, e2e split, performance record and release
 
-**Progress (2026-12-02):** full export now asks the repository for 500 articles at a time (`store_list`) instead of sending 47k through one IPC payload; automatic snapshots and manual export use `store.exportAllArticles()`. Data/About storage size comes from `repo.stats()` (SQLite bytes on desktop). Remaining: split the e2e script, verify the PWA and APK, write the performance table, soak one release and tag it.
+**Progress (2026-12-02):** full export now asks the repository for 500 articles at a time (`store_list`) instead of sending 47k through one IPC payload; automatic snapshots and manual export use `store.exportAllArticles()`. Data/About storage size comes from `repo.stats()` (SQLite bytes on desktop). Remaining: split the e2e script, soak one release and publish it.
 
-**Measured on the real library:** 47,234 articles / 346 feeds / 20,000 read; SQLite 647,479,296 bytes; first native page 30 rows with "Load more (70 remaining)"; top bar 46,198 after duplicate collapsing; reader announces "Article 1 of 46198" and loads the next article on demand; native FTS query returns in the same interaction.
+**Review pass (2026-12-02):** fixed native bulk mark read/unread and “apply rules now” to resolve ids from the repository; feed removal and retained pages now bump the view revision; regex-with-empty-query ids are no longer capped at 100; unread/starred views refetch after read/star; migrations skip feeds no longer subscribed; a failed SQLite open falls back to IndexedDB instead of blocking startup; refresh writes finish before the paged view refetches; 150 ms search debounce; read/star ids are chunked. Installer rebuilt from the fixed code (2.90 MiB).
+
+**Measured (release binary):** 47,234 articles / 346 feeds / 20,000 read; first page **2.2 s**; 100-article page **25 ms**; FTS query **7.7 ms**; Rust process **~30 MB**; SQLite **647 MB**; top bar 46,198 after duplicate collapsing; 30 rows initially with “Load more (70 remaining)”.
+
+**Known follow-ups:** retention can re-add pruned older items on the next refresh (opt-in `keepLimit` only); backup export is not snapshot-consistent under a concurrent refresh; switching back to `rss-reader:store=web` is one-way (documented in README); the e2e script is still one file; SQLite grows to 647 MB on this library and has no compaction step.
 
 **Files:**
 - Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion
