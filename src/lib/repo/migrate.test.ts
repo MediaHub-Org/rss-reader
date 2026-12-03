@@ -47,7 +47,7 @@ function fakeRepo(): ArticleRepo {
     replaceReadIds: vi.fn(async () => {}),
     replaceStarredIds: vi.fn(async () => {}),
     removeFeed: vi.fn(async () => {}),
-    prune: vi.fn(async () => 0),
+    prune: vi.fn(async () => ({ removed: 0, prunedBefore: 0 })),
     exportAll: vi.fn(async () => ({})),
     importAll: vi.fn(async () => {}),
     clear: vi.fn(async () => {}),

@@ -123,6 +123,16 @@ pub struct StoreStats {
     pub bytes: i64,
 }
 
+/// Result of applying a feed's retention limit.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneResult {
+    pub removed: i64,
+    /// Highest `published_at` among the removed rows. Older or equal items are
+    /// never inserted again, so a refresh cannot resurrect pruned articles.
+    pub pruned_before: i64,
+}
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -191,6 +201,30 @@ impl Db {
             .map_err(|err| err.to_string())
     }
 
+    /// Which of these candidate ids are already stored for the feed. A refresh
+    /// only has to check the articles the feed just offered, not its whole
+    /// history.
+    pub fn existing_ids(&self, feed_id: String, ids: Vec<String>) -> Result<Vec<String>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT a.id FROM articles a
+              WHERE a.feed_id = ?1 AND a.id IN ({})",
+            placeholders(ids.len())
+        );
+        let mut values: Vec<Value> = Vec::with_capacity(ids.len() + 1);
+        values.push(Value::Text(feed_id));
+        values.extend(ids.into_iter().map(Value::Text));
+        let mut stmt = conn.prepare(&sql).map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params_from_iter(values.iter()), |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|err| err.to_string())
+    }
+
     pub fn get(&self, id: String) -> Result<Option<Article>, String> {
         let conn = self.lock()?;
         let sql = format!("SELECT {FULL_COLUMNS} FROM articles a WHERE a.id = ?1");
@@ -244,63 +278,7 @@ impl Db {
             tx.execute("DELETE FROM articles WHERE feed_id = ?1", [&feed_id])
                 .map_err(|err| err.to_string())?;
         }
-
-        let now = chrono::Utc::now().timestamp_millis();
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO articles
-                        (id, feed_id, title, link, summary, content_html, text, author,
-                         published_at, thumbnail, youtube_id, audio_url, audio_type, dupe_key, fetched_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                     ON CONFLICT(id) DO UPDATE SET
-                        feed_id = excluded.feed_id,
-                        title = excluded.title,
-                        link = excluded.link,
-                        summary = excluded.summary,
-                        content_html = excluded.content_html,
-                        text = excluded.text,
-                        author = excluded.author,
-                        published_at = excluded.published_at,
-                        thumbnail = excluded.thumbnail,
-                        youtube_id = excluded.youtube_id,
-                        audio_url = excluded.audio_url,
-                        audio_type = excluded.audio_type,
-                        dupe_key = excluded.dupe_key,
-                        fetched_at = excluded.fetched_at",
-                )
-                .map_err(|err| err.to_string())?;
-
-            for article in articles {
-                let owner = if article.feed_id.is_empty() {
-                    feed_id.as_str()
-                } else {
-                    article.feed_id.as_str()
-                };
-                let text = article
-                    .search_text
-                    .clone()
-                    .unwrap_or_else(|| plain_text(&article.content_html));
-                stmt.execute(params![
-                    article.id,
-                    owner,
-                    article.title,
-                    article.link,
-                    article.summary,
-                    article.content_html,
-                    text,
-                    article.author,
-                    article.published_at,
-                    article.thumbnail,
-                    article.youtube_id,
-                    article.audio_url,
-                    article.audio_type,
-                    dupe_key(&article.title, article.link.as_deref()),
-                    now,
-                ])
-                .map_err(|err| err.to_string())?;
-            }
-        }
+        insert_articles(&tx, "articles", &feed_id, articles)?;
         tx.commit().map_err(|err| err.to_string())
     }
 
@@ -330,23 +308,33 @@ impl Db {
         tx.commit().map_err(|err| err.to_string())
     }
 
-    pub fn prune(&self, feed_id: String, keep: i64) -> Result<i64, String> {
+    pub fn prune(&self, feed_id: String, keep: i64) -> Result<PruneResult, String> {
         if keep <= 0 {
-            return Ok(0);
+            return Ok(PruneResult {
+                removed: 0,
+                pruned_before: 0,
+            });
         }
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
-        let removed = tx
-            .execute(
-                "DELETE FROM articles
-                  WHERE feed_id = ?1
+        let removal = "feed_id = ?1
                     AND id NOT IN (
                         SELECT id FROM articles
                          WHERE feed_id = ?1
                          ORDER BY published_at DESC
                          LIMIT ?2
                     )
-                    AND COALESCE((SELECT starred FROM article_state s WHERE s.id = articles.id), 0) = 0",
+                    AND COALESCE((SELECT starred FROM article_state s WHERE s.id = articles.id), 0) = 0";
+        let pruned_before: i64 = tx
+            .query_row(
+                &format!("SELECT COALESCE(MAX(published_at), 0) FROM articles WHERE {removal}"),
+                params![&feed_id, keep],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        let removed = tx
+            .execute(
+                &format!("DELETE FROM articles WHERE {removal}"),
                 params![&feed_id, keep],
             )
             .map_err(|err| err.to_string())?;
@@ -358,7 +346,10 @@ impl Db {
         )
         .map_err(|err| err.to_string())?;
         tx.commit().map_err(|err| err.to_string())?;
-        Ok(removed as i64)
+        Ok(PruneResult {
+            removed: removed as i64,
+            pruned_before,
+        })
     }
 
     pub fn export_all(&self) -> Result<HashMap<String, Vec<Article>>, String> {
@@ -385,6 +376,74 @@ impl Db {
         for (feed_id, articles) in data {
             self.upsert(feed_id, articles, "replace".into())?;
         }
+        Ok(())
+    }
+
+    /// Start a restore into a temporary table. The live cache is untouched
+    /// until `restore_commit`, so a failure cannot leave the reader empty.
+    pub fn restore_begin(&self) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS articles_restore (
+                rowid        INTEGER PRIMARY KEY,
+                id           TEXT    NOT NULL UNIQUE,
+                feed_id      TEXT    NOT NULL,
+                title        TEXT    NOT NULL,
+                link         TEXT,
+                summary      TEXT    NOT NULL,
+                content_html TEXT    NOT NULL,
+                text         TEXT    NOT NULL,
+                author       TEXT,
+                published_at INTEGER NOT NULL,
+                thumbnail    TEXT,
+                youtube_id   TEXT,
+                audio_url    TEXT,
+                audio_type   TEXT,
+                dupe_key     TEXT,
+                fetched_at   INTEGER NOT NULL
+            );
+            DELETE FROM articles_restore;",
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    pub fn restore_feed(&self, feed_id: String, articles: Vec<Article>) -> Result<(), String> {
+        if feed_id.is_empty() {
+            return Err("A feed id is required.".into());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        insert_articles(&tx, "articles_restore", &feed_id, articles)?;
+        tx.commit().map_err(|err| err.to_string())
+    }
+
+    /// Swap the staged snapshot in with one transaction: delete the old rows
+    /// (which clears the FTS index through its triggers) and copy the staged
+    /// rows back, rebuilding the index as they land.
+    pub fn restore_commit(&self) -> Result<(), String> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM articles", [])
+            .map_err(|err| err.to_string())?;
+        tx.execute(
+            "INSERT INTO articles
+                (id, feed_id, title, link, summary, content_html, text, author,
+                 published_at, thumbnail, youtube_id, audio_url, audio_type, dupe_key, fetched_at)
+             SELECT id, feed_id, title, link, summary, content_html, text, author,
+                    published_at, thumbnail, youtube_id, audio_url, audio_type, dupe_key, fetched_at
+               FROM articles_restore",
+            [],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM articles_restore", [])
+            .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
+    }
+
+    pub fn restore_abort(&self) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute("DROP TABLE IF EXISTS temp.articles_restore", [])
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 
@@ -456,6 +515,16 @@ impl Db {
         )
         .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Reclaim free pages and refresh the query planner after large deletes.
+    /// `VACUUM` rewrites the file, so the UI disables the action while it runs.
+    pub fn compact(&self) -> Result<StoreStats, String> {
+        let conn = self.lock()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;")
+            .map_err(|err| err.to_string())?;
+        drop(conn);
+        self.stats()
     }
 
     pub fn stats(&self) -> Result<StoreStats, String> {
@@ -718,6 +787,69 @@ fn write_backup_json_on<W: Write>(
     tx.commit().map_err(|err| err.to_string())
 }
 
+/// Shared insert path for the live table and the restore staging table.
+/// `table` is always an internal constant, never user input.
+fn insert_articles(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    feed_id: &str,
+    articles: Vec<Article>,
+) -> Result<(), String> {
+    let sql = format!(
+        "INSERT INTO {table}
+            (id, feed_id, title, link, summary, content_html, text, author,
+             published_at, thumbnail, youtube_id, audio_url, audio_type, dupe_key, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(id) DO UPDATE SET
+            feed_id = excluded.feed_id,
+            title = excluded.title,
+            link = excluded.link,
+            summary = excluded.summary,
+            content_html = excluded.content_html,
+            text = excluded.text,
+            author = excluded.author,
+            published_at = excluded.published_at,
+            thumbnail = excluded.thumbnail,
+            youtube_id = excluded.youtube_id,
+            audio_url = excluded.audio_url,
+            audio_type = excluded.audio_type,
+            dupe_key = excluded.dupe_key,
+            fetched_at = excluded.fetched_at"
+    );
+    let mut stmt = tx.prepare(&sql).map_err(|err| err.to_string())?;
+    let now = chrono::Utc::now().timestamp_millis();
+    for article in articles {
+        let owner = if article.feed_id.is_empty() {
+            feed_id
+        } else {
+            article.feed_id.as_str()
+        };
+        let text = article
+            .search_text
+            .clone()
+            .unwrap_or_else(|| plain_text(&article.content_html));
+        stmt.execute(params![
+            article.id,
+            owner,
+            article.title,
+            article.link,
+            article.summary,
+            article.content_html,
+            text,
+            article.author,
+            article.published_at,
+            article.thumbnail,
+            article.youtube_id,
+            article.audio_url,
+            article.audio_type,
+            dupe_key(&article.title, article.link.as_deref()),
+            now,
+        ])
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 fn checked_limit(limit: Option<i64>) -> Result<i64, String> {
     match limit {
         None => Ok(DEFAULT_LIMIT),
@@ -972,6 +1104,18 @@ pub async fn store_get(db: State<'_, Db>, id: String) -> Result<Option<Article>,
 }
 
 #[tauri::command]
+pub async fn store_existing_ids(
+    db: State<'_, Db>,
+    feed_id: String,
+    ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.existing_ids(feed_id, ids))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn store_counts(db: State<'_, Db>) -> Result<HashMap<String, FeedCount>, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.counts())
@@ -1043,7 +1187,11 @@ pub async fn store_remove_feed(db: State<'_, Db>, feed_id: String) -> Result<(),
 }
 
 #[tauri::command]
-pub async fn store_prune(db: State<'_, Db>, feed_id: String, keep: i64) -> Result<i64, String> {
+pub async fn store_prune(
+    db: State<'_, Db>,
+    feed_id: String,
+    keep: i64,
+) -> Result<PruneResult, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.prune(feed_id, keep))
         .await
@@ -1091,6 +1239,42 @@ pub async fn store_create_auto_backup(
 }
 
 #[tauri::command]
+pub async fn store_restore_begin(db: State<'_, Db>) -> Result<(), String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.restore_begin())
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_restore_feed(
+    db: State<'_, Db>,
+    feed_id: String,
+    articles: Vec<Article>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.restore_feed(feed_id, articles))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_restore_commit(db: State<'_, Db>) -> Result<(), String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.restore_commit())
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_restore_abort(db: State<'_, Db>) -> Result<(), String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.restore_abort())
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn store_clear(db: State<'_, Db>, keep_state: bool) -> Result<(), String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.clear(keep_state))
@@ -1134,6 +1318,14 @@ pub async fn store_meta_set(db: State<'_, Db>, key: String, value: String) -> Re
 pub async fn store_stats(db: State<'_, Db>) -> Result<StoreStats, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.stats())
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn store_compact(db: State<'_, Db>) -> Result<StoreStats, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.compact())
         .await
         .map_err(|err| err.to_string())?
 }
@@ -1228,6 +1420,127 @@ mod tests {
         assert_eq!(json["articles"]["f1"].as_array().unwrap().len(), 2);
         assert_eq!(json["articles"]["f2"][0]["title"], "Third");
         assert!(json["exportedAt"].as_str().unwrap().contains('T'));
+    }
+
+    #[test]
+    fn staged_restore_replaces_only_on_commit() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![article("f1-a", "f1", 1, "Old", "body")],
+            "replace".into(),
+        )
+        .unwrap();
+
+        db.restore_begin().unwrap();
+        db.restore_feed("f2".into(), vec![article("f2-a", "f2", 2, "New", "body")])
+            .unwrap();
+
+        // Nothing changed in the live cache yet.
+        let before = list(&db, ListQuery::default());
+        assert_eq!(before.total, 1);
+        assert_eq!(before.items[0].id, "f1-a");
+
+        db.restore_commit().unwrap();
+        let after = list(&db, ListQuery::default());
+        assert_eq!(after.total, 1);
+        assert_eq!(after.items[0].id, "f2-a");
+
+        // A second restore starts clean.
+        db.restore_begin().unwrap();
+        db.restore_feed("f1".into(), vec![article("f1-b", "f1", 3, "Back", "body")])
+            .unwrap();
+        db.restore_commit().unwrap();
+        let ids = db.ids(ListQuery::default()).unwrap();
+        assert_eq!(ids, vec!["f1-b".to_string()]);
+    }
+
+    #[test]
+    fn staged_restore_abort_keeps_the_old_cache() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![article("f1-a", "f1", 1, "Old", "body")],
+            "replace".into(),
+        )
+        .unwrap();
+
+        db.restore_begin().unwrap();
+        db.restore_feed("f2".into(), vec![article("f2-a", "f2", 2, "New", "body")])
+            .unwrap();
+        db.restore_abort().unwrap();
+
+        let page = list(&db, ListQuery::default());
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].id, "f1-a");
+    }
+
+    #[test]
+    fn compact_keeps_rows_and_does_not_grow_the_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "rss-reader-compact-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("store.sqlite3")).unwrap();
+
+        let big = "x".repeat(4096);
+        let articles: Vec<Article> = (0..200)
+            .map(|index| {
+                article(
+                    &format!("f1-{index}"),
+                    "f1",
+                    index,
+                    &format!("Title {index}"),
+                    &big,
+                )
+            })
+            .collect();
+        db.upsert("f1".into(), articles, "replace".into()).unwrap();
+        let before = db.stats().unwrap();
+        db.upsert(
+            "f1".into(),
+            vec![article("f1-199", "f1", 199, "Kept", &big)],
+            "replace".into(),
+        )
+        .unwrap();
+
+        let after = db.compact().unwrap();
+        assert_eq!(after.article_count, 1);
+        assert!(after.bytes <= before.bytes);
+        assert_eq!(list(&db, ListQuery::default()).total, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_ids_checks_only_the_candidates() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![
+                article("f1-a", "f1", 2, "A", "body"),
+                article("f1-b", "f1", 1, "B", "body"),
+            ],
+            "replace".into(),
+        )
+        .unwrap();
+        db.upsert(
+            "f2".into(),
+            vec![article("f2-a", "f2", 1, "C", "body")],
+            "replace".into(),
+        )
+        .unwrap();
+
+        let found = db
+            .existing_ids(
+                "f1".into(),
+                vec!["f1-a".into(), "f1-missing".into(), "f2-a".into()],
+            )
+            .unwrap();
+        assert_eq!(found, vec!["f1-a".to_string()]);
+        assert!(db.existing_ids("f1".into(), Vec::new()).unwrap().is_empty());
     }
 
     #[test]
@@ -1367,9 +1680,15 @@ mod tests {
         .unwrap();
         db.set_starred(vec!["f1-old".into()], true).unwrap();
 
-        assert_eq!(db.prune("f1".into(), 1).unwrap(), 1);
+        let result = db.prune("f1".into(), 1).unwrap();
+        assert_eq!(result.removed, 1);
+        assert_eq!(result.pruned_before, 2);
         let ids: Vec<String> = db.ids(ListQuery::default()).unwrap().into_iter().collect();
         assert_eq!(ids, vec!["f1-new".to_string(), "f1-old".to_string()]);
+
+        let again = db.prune("f1".into(), 1).unwrap();
+        assert_eq!(again.removed, 0);
+        assert_eq!(again.pruned_before, 0);
     }
 
     #[test]

@@ -27,6 +27,7 @@ import { clampFutureDates } from '../lib/articleDates';
 import { plural, resolveLocale, setLocale, t } from '../lib/i18n';
 import { applyRulesToArticles, idMap } from '../lib/rules';
 import { normalizeFeedUrl } from '../lib/url';
+import { aboveRetentionCut, nextRetentionCut } from '../lib/retention';
 import { getArticleRepo } from '../lib/repo';
 import { migrateFromIndexedDb } from '../lib/repo/migrate';
 import { WebArticleRepo } from '../lib/repo/web';
@@ -534,13 +535,22 @@ export class Store {
 
       const parsed = result.parsed;
       const native = this.repo?.backend === 'native';
-      const candidates = parsed.articles;
+      // Retention already dropped anything at or below the feed's cut; do not
+      // take it back from the feed on the next refresh.
+      const candidates = aboveRetentionCut(parsed.articles, feed.prunedBefore);
       let truncated: Article[] = [];
       let incoming: Article[] = [];
       let added = 0;
 
       if (native) {
-        const known = new Set(await this.repo!.ids({ feedIds: [feedId] }));
+        const known = new Set(
+          this.repo!.existingIds
+            ? await this.repo!.existingIds(
+                feedId,
+                candidates.map((article) => article.id)
+              )
+            : await this.repo!.ids({ feedIds: [feedId] })
+        );
         incoming = candidates.filter((article) => !known.has(article.id));
         added = incoming.length;
       } else {
@@ -655,11 +665,13 @@ export class Store {
 
   /** Apply a feed's retention limit after a refresh, keeping starred items. */
   private async pruneFeed(feedId: string): Promise<void> {
-    const keep = this.state.feeds.find((feed) => feed.id === feedId)?.keepLimit ?? 0;
+    const feed = this.state.feeds.find((entry) => entry.id === feedId);
+    const keep = feed?.keepLimit ?? 0;
     if (keep <= 0) return;
-    const removed = await this.repo?.prune(feedId, keep);
-    if (!removed) return;
+    const result = await this.repo?.prune(feedId, keep);
+    if (!result || !result.removed) return;
 
+    const prunedBefore = nextRetentionCut(feed?.prunedBefore, result);
     const list = this.state.articles[feedId] ?? [];
     const sorted = [...list].sort((a, b) => b.publishedAt - a.publishedAt);
     const kept = new Set(sorted.slice(0, keep).map((article) => article.id));
@@ -667,19 +679,30 @@ export class Store {
       if (this.state.starredIds[article.id]) kept.add(article.id);
     }
     const next = list.filter((article) => kept.has(article.id));
-    if (next.length === list.length) return;
+    const changed = next.length !== list.length;
 
     const current: FeedState =
       this.state.feedState[feedId] ?? { status: 'idle', articleCount: 0 };
     this.update({
-      articles: { ...this.state.articles, [feedId]: next },
-      articlesRevision: this.state.articlesRevision + 1,
-      feedState: {
-        ...this.state.feedState,
-        [feedId]: { ...current, articleCount: next.length },
-      },
+      ...(changed
+        ? {
+            articles: { ...this.state.articles, [feedId]: next },
+            articlesRevision: this.state.articlesRevision + 1,
+            feedState: {
+              ...this.state.feedState,
+              [feedId]: { ...current, articleCount: next.length },
+            },
+          }
+        : {}),
+      feeds:
+        prunedBefore !== undefined && prunedBefore !== feed?.prunedBefore
+          ? this.state.feeds.map((entry) =>
+              entry.id === feedId ? { ...entry, prunedBefore } : entry
+            )
+          : this.state.feeds,
     });
-    this.scheduleFeedCounts();
+    this.schedulePersist();
+    if (changed) this.scheduleFeedCounts();
   }
 
   async refreshAll(options: {
@@ -898,7 +921,15 @@ export class Store {
     if (!urlChanged) {
       this.update({
         feeds: this.state.feeds.map((f) =>
-          f.id === feedId ? { ...f, title, folder, keepLimit } : f
+          f.id === feedId
+            ? {
+                ...f,
+                title,
+                folder,
+                keepLimit,
+                ...(limitChanged ? { prunedBefore: undefined } : {}),
+              }
+            : f
         ),
       });
       if (limitChanged) void this.pruneFeed(feedId);
@@ -935,6 +966,7 @@ export class Store {
               lastModified: undefined,
               failures: undefined,
               nextRetryAt: undefined,
+              prunedBefore: undefined,
             }
           : f
       ),
@@ -1450,32 +1482,70 @@ export class Store {
    * IndexedDB, while the in-memory view keeps the newest HYDRATED_ARTICLE_LIMIT
    * per feed — the same shape hydration and refresh produce.
    *
-   * `replace` clears the existing cache first, so a snapshot restore is exact.
+   * `replace` never clears the live cache first: native stages the snapshot and
+   * swaps it in one transaction, and the web backend writes each feed before
+   * removing the ones the backup no longer contains. A failure leaves the old
+   * cache in place instead of an empty reader.
    */
   async restoreArticles(
     incoming: Record<string, Article[]>,
     options: { replace?: boolean } = {}
   ): Promise<number> {
-    if (options.replace) await this.repo?.clear();
-
     const knownFeeds = new Set(this.state.feeds.map((feed) => feed.id));
     const visible: Record<string, Article[]> = {};
+    const staged = Boolean(
+      options.replace &&
+        this.repo?.beginRestore &&
+        this.repo?.stageRestore &&
+        this.repo?.commitRestore
+    );
     let total = 0;
 
-    for (const [feedId, list] of Object.entries(incoming)) {
-      if (!knownFeeds.has(feedId) || !Array.isArray(list) || !list.length) continue;
-      const clean = clampFutureDates(
-        list
-          .filter((article) => article && typeof article.id === 'string')
-          .map((article) => ({ ...article, feedId })),
-        Date.now()
-      ).sort((a, b) => b.publishedAt - a.publishedAt);
-      if (!clean.length) continue;
+    try {
+      if (staged) await this.repo!.beginRestore!();
 
-      total += clean.length;
-      visible[feedId] = clean.slice(0, HYDRATED_ARTICLE_LIMIT);
-      await this.repo?.upsert(feedId, clean, 'replace');
+      for (const [feedId, list] of Object.entries(incoming)) {
+        if (!knownFeeds.has(feedId) || !Array.isArray(list) || !list.length) continue;
+        const clean = clampFutureDates(
+          list
+            .filter((article) => article && typeof article.id === 'string')
+            .map((article) => ({ ...article, feedId })),
+          Date.now()
+        ).sort((a, b) => b.publishedAt - a.publishedAt);
+        if (!clean.length) continue;
+
+        total += clean.length;
+        visible[feedId] = clean.slice(0, HYDRATED_ARTICLE_LIMIT);
+        if (staged) {
+          await this.repo!.stageRestore!(feedId, clean);
+        } else {
+          await this.repo?.upsert(feedId, clean, 'replace');
+        }
+      }
+
+      if (staged) {
+        await this.repo!.commitRestore!();
+      } else if (options.replace) {
+        if (!total) {
+          await this.repo?.clear();
+        } else {
+          const counts = (await this.repo?.counts()) ?? {};
+          for (const feedId of Object.keys(counts)) {
+            if (!(feedId in visible)) await this.repo?.removeFeed(feedId);
+          }
+        }
+      }
+    } catch (err) {
+      if (staged) {
+        try {
+          await this.repo!.abortRestore!();
+        } catch {
+          // The original error is the useful one.
+        }
+      }
+      throw err;
     }
+
     for (const feedId of Object.keys(visible)) void this.pruneFeed(feedId);
 
     if (!total) {

@@ -17,6 +17,7 @@ import type {
   ArticleRepo,
   FeedCount,
   ListQuery,
+  PruneResult,
   RepoStats,
 } from './types';
 
@@ -180,22 +181,35 @@ export class WebArticleRepo implements ArticleRepo {
     ]);
   }
 
-  async prune(feedId: string, keep: number): Promise<number> {
+  async existingIds(feedId: string, ids: string[]): Promise<string[]> {
+    const known = new Set((this.articles[feedId] ?? []).map((article) => article.id));
+    return ids.filter((id) => known.has(id));
+  }
+
+  async prune(feedId: string, keep: number): Promise<PruneResult> {
     const list = this.articles[feedId] ?? [];
-    if (keep <= 0 || list.length <= keep) return 0;
+    if (keep <= 0 || list.length <= keep) {
+      return { removed: 0, prunedBefore: 0 };
+    }
 
     const sorted = [...list].sort((a, b) => b.publishedAt - a.publishedAt);
     const kept = new Set(sorted.slice(0, keep).map((article) => article.id));
     for (const article of sorted) {
       if (this.starred[article.id]) kept.add(article.id);
     }
-    const next = list.filter((article) => kept.has(article.id));
-    const removed = list.length - next.length;
-    if (!removed) return 0;
+    const removedList = list.filter((article) => !kept.has(article.id));
+    if (!removedList.length) return { removed: 0, prunedBefore: 0 };
 
+    const next = list.filter((article) => kept.has(article.id));
     this.articles = { ...this.articles, [feedId]: next };
     await saveArticles(feedId, next);
-    return removed;
+    return {
+      removed: removedList.length,
+      prunedBefore: removedList.reduce(
+        (latest, article) => Math.max(latest, article.publishedAt),
+        0
+      ),
+    };
   }
 
   async exportAll(): Promise<Record<string, Article[]>> {

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { store } from '../../store/store';
 import { formatBytes } from '../../lib/format';
+import { getArticleRepo } from '../../lib/repo';
 import { Icon } from '../Icon';
 import { t } from '../../lib/i18n';
 
@@ -21,12 +22,48 @@ export function DataPanel({
   usage,
 }: DataPanelProps) {
   const [clearing, setClearing] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [canCompact, setCanCompact] = useState(false);
+  const [used, setUsed] = useState(usage.used);
+
+  useEffect(() => {
+    setUsed(usage.used);
+  }, [usage.used]);
+
+  useEffect(() => {
+    let alive = true;
+    void getArticleRepo()
+      .then((repo) => {
+        if (alive) setCanCompact(Boolean(repo.compact));
+      })
+      .catch(() => {
+        /* the web backend has no compact action */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const clearCache = async () => {
     setClearing(true);
     await store.clearCachedArticles();
     setClearing(false);
     store.notify('success', t('Article cache cleared'));
+  };
+
+  const compact = async () => {
+    setCompacting(true);
+    try {
+      const repo = await getArticleRepo();
+      if (!repo.compact) return;
+      const stats = await repo.compact();
+      setUsed(stats.bytes);
+      store.notify('success', t('Database compacted'));
+    } catch {
+      store.notify('error', t('Could not compact the database.'));
+    } finally {
+      setCompacting(false);
+    }
   };
 
   return (
@@ -60,8 +97,26 @@ export function DataPanel({
       <section className="settings-section">
         <h2 className="settings-section__title">{t('Local storage')}</h2>
         <p className="settings-note settings-note--tight">
-          {t('{size} used · subscriptions, read state, rules and article cache stay on this device', { size: formatBytes(usage.used) })}
+          {t('{size} used · subscriptions, read state, rules and article cache stay on this device', { size: formatBytes(used) })}
         </p>
+        {canCompact && (
+          <div className="setting-row">
+            <span className="setting-row__label">
+              {t('Compact database')}
+              <small>
+                {t('Reclaims free space left by deleted articles. It can take a while on a large library.')}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => void compact()}
+              disabled={compacting}
+            >
+              {compacting ? t('Compacting…') : t('Compact now')}
+            </button>
+          </div>
+        )}
         <div className="setting-row">
           <span className="setting-row__label">
             {t('Clear cached articles')}

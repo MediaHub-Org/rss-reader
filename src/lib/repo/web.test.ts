@@ -224,7 +224,8 @@ describe('WebArticleRepo', () => {
     ]);
     await repo.setStarred(['old'], true);
 
-    expect(await repo.prune('f1', 1)).toBe(1);
+    const result = await repo.prune('f1', 1);
+    expect(result).toEqual({ removed: 1, prunedBefore: 2 });
     expect((await repo.exportAll()).f1.map((a) => a.id).sort()).toEqual(['new', 'old']);
   });
 

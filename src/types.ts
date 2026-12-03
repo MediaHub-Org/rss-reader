@@ -125,6 +125,11 @@ export interface Feed {
   nextRetryAt?: number;
   /** Keep at most this many articles (starred items are never removed). 0 = unlimited. */
   keepLimit?: number;
+  /**
+   * Highest publishedAt among articles already removed by retention. Newer
+   * fetches at or below this cut are ignored, so pruning cannot resurrect them.
+   */
+  prunedBefore?: number;
 }
 
 export interface Article {

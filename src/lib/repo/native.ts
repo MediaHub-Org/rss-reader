@@ -4,6 +4,7 @@ import type {
   ArticleRepo,
   FeedCount,
   ListQuery,
+  PruneResult,
   RepoStats,
 } from './types';
 import type { Article } from '../../types';
@@ -117,8 +118,41 @@ export class NativeArticleRepo implements ArticleRepo {
     }
   }
 
-  async setRead(ids: string[], read: boolean): Promise<void> {
-    for (let index = 0; index < ids.length; index += STATE_BATCH) {
+  async existingIds(feedId: string, ids: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (let index = 0; index < ids.length; index += BATCH) {
+      found.push(
+        ...(await call<string[]>('store_existing_ids', {
+          feedId: wellFormed(feedId),
+          ids: ids.slice(index, index + BATCH).map(wellFormed),
+        }))
+      );
+    }
+    return found;
+  }
+
+  beginRestore(): Promise<void> {
+    return call('store_restore_begin');
+  }
+
+  async stageRestore(feedId: string, articles: Article[]): Promise<void> {
+    for (let index = 0; index < articles.length; index += BATCH) {
+      await call('store_restore_feed', {
+        feedId: wellFormed(feedId),
+        articles: articles.slice(index, index + BATCH).map(safeArticle),
+      });
+    }
+  }
+
+  commitRestore(): Promise<void> {
+    return call('store_restore_commit');
+  }
+
+  abortRestore(): Promise<void> {
+    return call('store_restore_abort');
+  }
+
+  async setRead(ids: string[], read: boolean): Promise<void> {    for (let index = 0; index < ids.length; index += STATE_BATCH) {
       await call('store_set_read', {
         ids: ids.slice(index, index + STATE_BATCH).map(wellFormed),
         read,
@@ -151,8 +185,8 @@ export class NativeArticleRepo implements ArticleRepo {
     return call('store_remove_feed', { feedId });
   }
 
-  prune(feedId: string, keep: number): Promise<number> {
-    return call<number>('store_prune', { feedId, keep });
+  prune(feedId: string, keep: number): Promise<PruneResult> {
+    return call<PruneResult>('store_prune', { feedId, keep });
   }
 
   async exportAll(): Promise<Record<string, Article[]>> {
@@ -198,5 +232,9 @@ export class NativeArticleRepo implements ArticleRepo {
 
   stats(): Promise<RepoStats> {
     return call<RepoStats>('store_stats');
+  }
+
+  compact(): Promise<RepoStats> {
+    return call<RepoStats>('store_compact');
   }
 }

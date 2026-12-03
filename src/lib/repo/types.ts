@@ -37,6 +37,13 @@ export interface RepoStats {
   bytes: number;
 }
 
+/** Outcome of applying a feed's retention limit. */
+export interface PruneResult {
+  removed: number;
+  /** Highest publishedAt among removed articles; 0 when nothing was removed. */
+  prunedBefore: number;
+}
+
 export interface ArticleRepo {
   readonly backend: RepoBackend;
   init(): Promise<void>;
@@ -45,15 +52,24 @@ export interface ArticleRepo {
   get(id: string): Promise<Article | null>;
   counts(): Promise<Record<string, FeedCount>>;
   upsert(feedId: string, articles: Article[], mode: 'merge' | 'replace'): Promise<void>;
+  /** Ids from `ids` that already exist for the feed; avoids scanning a whole feed. */
+  existingIds?(feedId: string, ids: string[]): Promise<string[]>;
   setRead(ids: string[], read: boolean): Promise<void>;
   setStarred(ids: string[], starred: boolean): Promise<void>;
   replaceReadIds(ids: Record<string, true>): Promise<void>;
   replaceStarredIds(ids: Record<string, true>): Promise<void>;
   removeFeed(feedId: string): Promise<void>;
-  prune(feedId: string, keep: number): Promise<number>;
+  prune(feedId: string, keep: number): Promise<PruneResult>;
+  /** Staged restore (native only): old rows survive until `commitRestore`. */
+  beginRestore?(): Promise<void>;
+  stageRestore?(feedId: string, articles: Article[]): Promise<void>;
+  commitRestore?(): Promise<void>;
+  abortRestore?(): Promise<void>;
   exportAll(): Promise<Record<string, Article[]>>;
   importAll(data: Record<string, Article[]>): Promise<void>;
   clear(): Promise<void>;
+  /** Native-only maintenance: checkpoint, VACUUM and PRAGMA optimize. */
+  compact?(): Promise<RepoStats>;
   readIds(): Promise<Record<string, true>>;
   starredIds(): Promise<Record<string, true>>;
   getMeta(key: string): Promise<string | null>;

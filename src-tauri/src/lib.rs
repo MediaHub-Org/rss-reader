@@ -227,6 +227,7 @@ pub fn run() {
         store::store_list,
         store::store_ids,
         store::store_get,
+        store::store_existing_ids,
         store::store_counts,
         store::store_upsert,
         store::store_set_read,
@@ -239,12 +240,17 @@ pub fn run() {
         store::store_import_all,
         store::store_export_full_backup,
         store::store_create_auto_backup,
+        store::store_restore_begin,
+        store::store_restore_feed,
+        store::store_restore_commit,
+        store::store_restore_abort,
         store::store_clear,
         store::store_read_ids,
         store::store_starred_ids,
         store::store_meta_get,
         store::store_meta_set,
         store::store_stats,
+        store::store_compact,
         feed::parse_feed
     ]);
 

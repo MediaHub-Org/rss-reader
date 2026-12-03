@@ -76,8 +76,9 @@ simple download-and-install path.
   session) and play podcast audio at 0.75–2× speed.
 - **Local backups** — OPML plus a compressed **ZIP** backup (JSON inside) with subscriptions,
   folders, read state, stars, rules, preferences and every cached article. Plain JSON
-  backups remain importable. Desktop keeps seven daily snapshots, gzip-compressed
-  (`.json.gz`) and still readable from older plain-JSON files.
+  backups remain importable. Desktop writes the snapshot from one SQLite transaction,
+  keeps seven daily snapshots (`.json.gz`) and can compact the local database from
+  Settings → Data.
 - **Media** — YouTube, Vimeo, Spotify, SoundCloud, Deezer and Apple Podcasts play inline
   without API keys.
 - **Desktop extras** — tray icon, close-to-tray, background refresh, native
