@@ -239,7 +239,7 @@
 
 **Measured (release binary):** 47,234 articles / 346 feeds / 20,000 read; first page **2.2 s**; 100-article page **25 ms**; FTS query **7.7 ms**; Rust process **~30 MB**; SQLite **647 MB**; top bar 46,198 after duplicate collapsing; 30 rows initially with “Load more (70 remaining)”.
 
-**Known follow-ups:** retention can re-add pruned older items on the next refresh (opt-in `keepLimit` only); switching back to `rss-reader:store=web` is one-way (documented in README); the e2e script is still one file; SQLite grows to 647 MB on this library and has no compaction step. Backup consistency is fixed in the post-release section below.
+**Known follow-ups:** **restoring** a large backup still sends the decompressed JSON to the renderer (export is streamed from SQLite); a streaming importer is the next backup step. Non-FTS search scans the library and folds accents per row (~0.5–1 s on 47k cold-ish pages); the FTS path stays instant. Switching back to `rss-reader:store=web` is one-way. The e2e script is still one file. Code signing remains optional.
 
 **Files:**
 - Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion

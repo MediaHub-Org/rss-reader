@@ -227,6 +227,9 @@ server/            local app server and the shared feed proxy
 - Switching the desktop app back to its IndexedDB cache (`rss-reader:store=web`) shows
   articles from before the SQLite migration; read/star changes made while in web mode are
   not merged back into SQLite.
+- Exporting a full backup streams from SQLite and stays consistent, but **restoring** one
+  still parses the whole JSON in the renderer. A 50k-article library is fine on a normal
+  desktop; a streaming importer is the next backup improvement.
 - “Load full content” depends on the page structure and on the proxy being reachable.
 
 ## License
