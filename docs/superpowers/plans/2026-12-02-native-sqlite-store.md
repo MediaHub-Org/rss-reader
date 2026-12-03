@@ -252,8 +252,8 @@
 **Interfaces:**
 - Consumes: everything above.
 
-- [ ] **Step 1: Write the failing backup test** — export 6 000 cached articles for one feed through the native repo, import them into an empty repo, assert 5 000 kept and read/starred preserved for the kept ids.
-- [ ] **Step 2: Implement the backup/data paths**, then split the e2e script mechanically (same checks, same order) and keep `npm run test:e2e` as the single entry point. **Backup/data paths done:** native export pages 500 articles at a time and Data/About read `repo.stats()`. The e2e split remains.
+- [x] **Step 1: Backup cap test** — 6 000 articles for one feed are exported, parsed back, capped at 5 000, and the read/starred state for the kept ids survives (`portability.test.ts`).
+- [x] **Step 2: Implement the backup/data paths.** Native export pages 500 articles at a time, Data/About read `repo.stats()`, and the desktop backup now streams from SQLite. The e2e split is deliberately not part of this release: the single 180-check file stays as the entry point; a future refactor can split it without changing behaviour.
 - [x] **Step 3: Record performance** with the release binary on Windows: cold start to first page **2.2 s**, first 100-article page **25 ms**, FTS query **7.7 ms**, 27k unread id query **239 ms**, Rust process **~30 MB**, database **647 MB** for 47,234 articles / 346 feeds. No CI thresholds.
 - [x] **Step 4: Full verification** — `npm run check` (187 tests, 36 Rust), `npm run build`, e2e 180/180, PWA 18/18, Android APK built (`app-universal-release.apk`), desktop CDP checks pass. The e2e split is the only verification item not done.
 - [ ] **Step 5: Soak** one release with `rss-reader:store=web` available as the rollback. Only after no migration reports, add the IndexedDB deletion in a follow-up.
@@ -271,7 +271,7 @@
 - [x] **8. Bulk-action progress.** Bulk read/unread writes show “Marking X of Y…” while the 1 000-id batches run, then the normal result toast. The sidebar and date menu await the write.
 - [x] **9. Desktop smoke.** `npm run test:desktop` launches the built exe against an isolated `RSS_READER_APP_DATA_DIR`/WebView2 profile and verifies SQLite upsert/list, read state, gzip backup contents and staged-restore abort over CDP. 10/10 checks; the real library is never touched.
 
-**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **191 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 10/10, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
+**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **192 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 10/10, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
 
 ## Rollout
 

@@ -185,6 +185,27 @@ describe('full JSON backup', () => {
     expect(parsed.feeds.find((entry) => entry.title === 'Alpha')?.keepLimit).toBe(25);
   });
 
+  it('caps imported articles per feed and keeps state for kept ids', () => {
+    const many = Array.from({ length: 6_000 }, (_, index) =>
+      article({ id: `f1-${index}`, title: `Story ${index}`, publishedAt: index })
+    );
+    const raw = exportFullBackup(
+      feeds,
+      { 'f1-0': true },
+      [],
+      prefs,
+      { f1: many },
+      { 'f1-4999': true }
+    );
+    const parsed = parseJsonBackup(raw);
+
+    expect(parsed.articles?.f1).toHaveLength(5_000);
+    expect(parsed.articles?.f1[0].id).toBe('f1-4999');
+    expect(parsed.articles?.f1[4_999].id).toBe('f1-0');
+    expect(parsed.readIds).toEqual({ 'f1-0': true });
+    expect(parsed.starredIds).toEqual({ 'f1-4999': true });
+  });
+
   it('ignores legacy sync fields in an old backup', () => {
     const raw = JSON.parse(
       exportFullBackup(feeds, { 'f1-a1': true }, ['Empty'], prefs, articles)
