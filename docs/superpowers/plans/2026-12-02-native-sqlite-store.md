@@ -257,7 +257,7 @@
 - [x] **Step 3: Record performance** with the release binary on Windows: cold start to first page **2.2 s**, first 100-article page **25 ms**, FTS query **7.7 ms**, 27k unread id query **239 ms**, Rust process **~30 MB**, database **647 MB** for 47,234 articles / 346 feeds. No CI thresholds.
 - [x] **Step 4: Full verification** — `npm run check` (187 tests, 36 Rust), `npm run build`, e2e 180/180, PWA 18/18, Android APK built (`app-universal-release.apk`), desktop CDP checks pass. The e2e split is the only verification item not done.
 - [ ] **Step 5: Soak** one release with `rss-reader:store=web` available as the rollback. Only after no migration reports, add the IndexedDB deletion in a follow-up.
-- [ ] **Step 6: Release** — **prepared `0.15.0` locally**: four version files plus lock, NSIS installer `RSS Reader_0.15.0_x64-setup.exe` (2.90 MiB). Tag/push deliberately left to the owner.
+- [x] **Step 6: Release** — **published `0.15.0`**: four version files plus lock, NSIS installer `RSS Reader_0.15.0_x64-setup.exe` (2.90 MiB), macOS dmg, Linux AppImage, Android APK and `SHA256SUMS.txt`; CI run `47002388421` completed successfully. Release: https://github.com/MediaHub-Org/rss-reader/releases/tag/v0.15.0
 
 ## Rollout
 
