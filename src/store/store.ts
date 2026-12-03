@@ -304,7 +304,7 @@ export class Store {
   /* --------------------------- paged view support -------------------------- */
 
   /** Add page items to the small in-memory cache used by the reader overlay. */
-  cacheArticles(articles: Article[]): void {
+  cacheArticles(articles: Article[], options: { replaceFeed?: boolean } = {}): void {
     if (!articles.length) return;
     const next: Record<string, Article[]> = { ...this.state.articles };
     const byFeed = new Map<string, Map<string, Article>>();
@@ -312,7 +312,9 @@ export class Store {
       let bucket = byFeed.get(article.feedId);
       if (!bucket) {
         bucket = new Map(
-          (next[article.feedId] ?? []).map((item) => [item.id, item] as const)
+          (options.replaceFeed ? [] : (next[article.feedId] ?? [])).map(
+            (item) => [item.id, item] as const
+          )
         );
         byFeed.set(article.feedId, bucket);
       }
@@ -322,6 +324,37 @@ export class Store {
       next[feedId] = [...bucket.values()];
     }
     this.update({ articles: next });
+  }
+
+  /** Streaming restore for the web/PWA backend: write one batch at a time. */
+  async upsertStreamedArticles(
+    feedId: string,
+    articles: Article[],
+    replaceFeed: boolean
+  ): Promise<void> {
+    await this.repo?.upsert(feedId, articles, replaceFeed ? 'replace' : 'merge');
+    if (articles.length) {
+      this.cacheArticles(articles, { replaceFeed });
+    } else if (replaceFeed) {
+      const next = { ...this.state.articles };
+      delete next[feedId];
+      this.update({ articles: next });
+    }
+    this.update({ articlesRevision: this.state.articlesRevision + 1 });
+  }
+
+  async beginStagedRestore(): Promise<void> {
+    await this.repo?.beginRestore?.();
+  }
+
+  async stageRestoreBatch(feedId: string, articles: Article[]): Promise<void> {
+    await this.repo?.stageRestore?.(feedId, articles);
+  }
+
+  finishStreamedRestore(): void {
+    this.update({ articlesRevision: this.state.articlesRevision + 1 });
+    this.scheduleFeedCounts();
+    this.schedulePersist();
   }
 
   /** Load one article on demand (opening a link from history, for example). */

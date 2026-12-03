@@ -1021,6 +1021,32 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForSelector('[role="dialog"]', { state: 'detached' });
 
+  /* Streaming restore: replace everything from the same ZIP */
+  await openDataTab('Import');
+  await page.check('label:has-text("Replace everything") input[type="checkbox"]');
+  await page.setInputFiles('.file-input', backupPath);
+  await page.waitForSelector('.import-preview__summary');
+  const streamedSummary = (await page.textContent('.import-preview__summary'))?.replace(/\s+/g, ' ') ?? '';
+  check(
+    'Streaming restore preview explains that articles are streamed',
+    /streamed/i.test(streamedSummary) || /streamed/i.test(await page.textContent('[role="dialog"]') || ''),
+    streamedSummary.trim()
+  );
+  await page.click('.import-preview__actions .button--primary');
+  await page.waitForFunction(
+    () => /Restored/i.test(document.querySelector('.toast')?.textContent || ''),
+    undefined,
+    { timeout: 20_000 }
+  );
+  const streamedToast = (await page.locator('.toast').last().textContent())?.trim() ?? '';
+  check(
+    'Streaming restore reports feeds and cached articles',
+    /Restored/i.test(streamedToast) && /article/i.test(streamedToast),
+    streamedToast
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[role="dialog"]', { state: 'detached' });
+
   /* --------------------------- OPML import ----------------------------- */
   const feedsBeforeImport = await page.locator('.sidebar .feed-item').count();
   await openDataTab('Import');

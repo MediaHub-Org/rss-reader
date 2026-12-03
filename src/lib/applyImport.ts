@@ -25,7 +25,7 @@ export interface AppliedImport {
 
 export async function applyImport(
   pending: ImportResult,
-  options: { replace?: boolean; staged?: boolean } = {}
+  options: { replace?: boolean; staged?: boolean; skipArticles?: boolean } = {}
 ): Promise<AppliedImport> {
   const replace = Boolean(options.replace);
   const state = store.getSnapshot();
@@ -63,7 +63,9 @@ export async function applyImport(
   }
 
   let articleCount = 0;
-  if (options.staged) {
+  if (options.skipArticles) {
+    // The caller streams articles separately (manual restore).
+  } else if (options.staged) {
     // Rust already read the snapshot into the staging table; only swap it in.
     articleCount = await store.commitStagedRestore();
   } else if (pending.articles) {

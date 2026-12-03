@@ -15,6 +15,7 @@ import { applyImport } from '../lib/applyImport';
 import { createBackupArchive, looksLikeZip, readBackupArchive } from '../lib/backupArchive';
 import { exportFullBackupFile } from '../lib/backups';
 import { isDesktopApp } from '../lib/desktop';
+import { readBackupMetadata, restoreBackupStream } from '../lib/streamBackup';
 import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
 import { Dialog } from './Dialog';
@@ -35,6 +36,8 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
   const [pending, setPending] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [manageTab, setManageTab] = useState<'feeds' | 'folders'>('feeds');
+  const [restoreMode, setRestoreMode] = useState(false);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Re-open on the tab the user asked for (Import / Export / Manage buttons).
@@ -45,11 +48,14 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
     setTab(initialTab);
     setManageTab('feeds');
     setPending(null);
+    setRestoreFile(null);
+    setRestoreMode(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTab]);
 
   const close = () => {
     setPending(null);
+    setRestoreFile(null);
     setError(null);
     onClose();
   };
@@ -80,14 +86,19 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
   const onFile = async (file: File | undefined) => {
     if (!file) return;
     setPending(null);
+    setRestoreFile(null);
     setError(null);
 
-    const looksLikeBackup = /\.(json|zip)$/i.test(file.name);
+    const looksLikeBackup = /\.(json|zip|gz)$/i.test(file.name);
+    const streaming = restoreMode && looksLikeBackup;
+    const maxSize = streaming ? 1024 * 1024 * 1024 : 250 * 1024 * 1024;
     if (file.size > 5 * 1024 * 1024) {
-      if (!looksLikeBackup || file.size > 250 * 1024 * 1024) {
+      if (!looksLikeBackup || file.size > maxSize) {
         setError(
           looksLikeBackup
-            ? t('That backup is larger than 250 MB — it cannot be restored in one piece.')
+            ? t('That backup is larger than {size} MB — it cannot be restored in one piece.', {
+                size: streaming ? 1024 : 250,
+              })
             : t('That file is larger than 5 MB — it is probably not an OPML file.')
         );
         return;
@@ -95,6 +106,13 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
     }
 
     try {
+      if (streaming) {
+        store.notify('info', t('Reading backup…'));
+        const metadata = await readBackupMetadata(file);
+        setPending(importSubscriptions(JSON.stringify(metadata)));
+        setRestoreFile(file);
+        return;
+      }
       const bytes = new Uint8Array(await file.arrayBuffer());
       const text = looksLikeZip(bytes)
         ? readBackupArchive(bytes)
@@ -109,11 +127,71 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
     }
   };
 
+  const restoreStreamedBackup = async (file: File, parsed: ImportResult) => {
+    const native = store.currentRepo()?.backend === 'native';
+    store.notify('info', t('Restoring backup…'));
+    // Apply feeds, folders, read state, rules and preferences first. Articles
+    // are streamed below, so this call must not touch the article cache.
+    await applyImport(
+      { ...parsed, articles: undefined },
+      { replace: true, skipArticles: true }
+    );
+
+    const firstFeeds = new Set<string>();
+    let articleCount = 0;
+    try {
+      if (native) await store.beginStagedRestore();
+      const streamed = await restoreBackupStream(file, {
+        onBatch: async (feedId, batch) => {
+          if (native) {
+            await store.stageRestoreBatch(feedId, batch);
+          } else {
+            await store.upsertStreamedArticles(
+              feedId,
+              batch,
+              !firstFeeds.has(feedId)
+            );
+            firstFeeds.add(feedId);
+          }
+        },
+      });
+      articleCount = streamed.articles;
+      if (native) {
+        await store.commitStagedRestore();
+      } else {
+        // A feed present in the backup with no cached articles replaces its
+        // old cache with nothing (feeds absent from the backup were removed by
+        // the metadata import).
+        for (const feed of parsed.feeds) {
+          if (feed.id && !firstFeeds.has(feed.id)) {
+            await store.upsertStreamedArticles(feed.id, [], true);
+          }
+        }
+        store.finishStreamedRestore();
+      }
+    } catch (err) {
+      if (native) await store.abortStagedRestore();
+      throw err;
+    }
+
+    store.notify(
+      'success',
+      t('Restored {feeds} and {articles}', {
+        feeds: plural(parsed.feeds.length, '{count} feed', '{count} feeds'),
+        articles: plural(articleCount, '{count} cached article', '{count} cached articles'),
+      })
+    );
+  };
+
   const confirmImport = async () => {
     if (!pending) return;
     try {
-      const result = await applyImport(pending);
-      store.notify(result.changed ? 'success' : 'info', result.message);
+      if (restoreFile) {
+        await restoreStreamedBackup(restoreFile, pending);
+      } else {
+        const result = await applyImport(pending);
+        store.notify(result.changed ? 'success' : 'info', result.message);
+      }
       close();
     } catch {
       store.notify('error', t('Could not apply that backup.'));
@@ -220,10 +298,24 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
             {t('Choose an OPML file from another reader, or a JSON/ZIP backup exported from this app. Folders and links are sorted A–Z, and edited titles/folders update existing feeds automatically.')}
           </p>
 
+          <label className="rule-check">
+            <input
+              type="checkbox"
+              checked={restoreMode}
+              onChange={(event) => {
+                setRestoreMode(event.target.checked);
+                setPending(null);
+                setRestoreFile(null);
+                setError(null);
+              }}
+            />
+            <span>{t('Replace everything (restore from backup)')}</span>
+          </label>
+
           <input
             ref={fileRef}
             type="file"
-            accept=".opml,.xml,.json,.zip,application/xml,text/xml,application/json,application/zip"
+            accept=".opml,.xml,.json,.zip,.gz,application/xml,text/xml,application/json,application/zip,application/gzip"
             className="file-input"
             aria-label={t('Choose OPML or JSON file')}
             onChange={(event) => {
@@ -262,6 +354,12 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
                 {pending.preferences ? ` · ${t('preferences')}` : ''}.
               </p>
 
+              {restoreFile && (
+                <p className="field__hint">
+                  {t('Cached articles will be streamed from the file and replace the current cache.')}
+                </p>
+              )}
+
               <ul className="import-preview__list">
                 {pending.feeds.slice(0, 8).map((feed) => (
                   <li key={feed.url}>
@@ -296,7 +394,7 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
                   onClick={() => void confirmImport()}
                   disabled={!pending.feeds.length && !pending.folders.length}
                 >
-                  {t('Import {label}', {
+                  {t(restoreFile ? 'Restore {label}' : 'Import {label}', {
                     label: pending.feeds.length
                       ? plural(pending.feeds.length, '{count} feed', '{count} feeds')
                       : plural(pending.folders.length, '{count} folder', '{count} folders'),

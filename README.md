@@ -77,9 +77,10 @@ simple download-and-install path.
 - **Local backups** — OPML plus a compressed **ZIP** backup (JSON inside) with subscriptions,
   folders, read state, stars, rules, preferences and every cached article. Plain JSON
   backups remain importable. Desktop writes the snapshot from one SQLite transaction,
-  restores automatic snapshots without loading the article payload into the window,
-  keeps seven daily snapshots (`.json.gz`) and can compact the local database from
-  Settings → Data.
+  restores automatic snapshots without loading the article payload into the window, and
+  Data → Import → “Replace everything” streams ZIP/gzip restores on desktop, PWA and
+  Android. Desktop keeps seven daily snapshots (`.json.gz`) and can compact the local
+  database from Settings → Data.
 - **Media** — YouTube, Vimeo, Spotify, SoundCloud, Deezer and Apple Podcasts play inline
   without API keys.
 - **Desktop extras** — tray icon, close-to-tray, background refresh, native
@@ -230,8 +231,9 @@ server/            local app server and the shared feed proxy
   not merged back into SQLite.
 - Exporting a full backup streams from SQLite and stays consistent; **desktop automatic
   snapshots restore in Rust too** (articles go straight into SQLite, only metadata crosses
-  IPC). Manual ZIP imports and PWA/Android restores still parse the whole JSON in the
-  renderer and keep a 5,000-articles-per-feed guard.
+  IPC). The Data → Import **“Replace everything”** restore streams ZIP/gzip/JSON in the
+  browser and PWA/Android, in batches. The default merge import still parses the whole file
+  and keeps a 5,000-articles-per-feed guard.
 - “Load full content” depends on the page structure and on the proxy being reachable.
 
 ## License
