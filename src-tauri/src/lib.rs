@@ -279,8 +279,13 @@ pub fn run() {
         {
             // A broken database must not prevent the window from opening: the
             // renderer falls back to the IndexedDB cache when store_init fails.
-            match app.path().app_data_dir() {
-                Ok(dir) => {
+            // `RSS_READER_APP_DATA_DIR` isolates the desktop smoke test (and
+            // portable runs) from the real profile.
+            let data_dir = std::env::var_os("RSS_READER_APP_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| app.path().app_data_dir().ok());
+            match data_dir {
+                Some(dir) => {
                     if let Err(err) = std::fs::create_dir_all(&dir) {
                         eprintln!("Could not create the app data folder: {err}");
                     } else {
@@ -294,7 +299,7 @@ pub fn run() {
                         }
                     }
                 }
-                Err(err) => eprintln!("Could not resolve the app data folder: {err}"),
+                None => eprintln!("Could not resolve the app data folder."),
             }
 
             build_tray(app.handle())?;

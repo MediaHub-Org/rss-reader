@@ -7,9 +7,18 @@ export interface SearchOptions {
   regex?: boolean;
 }
 
-const lowerCache = new WeakMap<Article, string>();
-const rawCache = new WeakMap<Article, string>();
+const foldedCache = new WeakMap<Article, string>();
+const rawFoldedCache = new WeakMap<Article, string>();
 let regexCache: { key: string; pattern: RegExp | null } | null = null;
+
+/** Diacritic-insensitive text; mirrors the desktop search fold. */
+export function foldAccent(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '');
+}
+
+function foldLower(text: string): string {
+  return foldAccent(text).toLowerCase();
+}
 
 function stripHtml(html: string): string {
   return html
@@ -23,7 +32,7 @@ function stripHtml(html: string): string {
 
 /** Original-case text for case-sensitive body searches. */
 export function rawSearchableText(article: Article): string {
-  const cached = rawCache.get(article);
+  const cached = rawFoldedCache.get(article);
   if (cached !== undefined) return cached;
 
   const text = [
@@ -33,20 +42,22 @@ export function rawSearchableText(article: Article): string {
     stripHtml(article.contentHtml),
   ]
     .join('\n');
-  rawCache.set(article, text);
+  rawFoldedCache.set(article, text);
   return text;
 }
 
-/** Plain lower-case text for search; derived lazily for pre-searchText cache. */
+/** Plain, accent-folded lower-case text for search. */
 export function searchableText(article: Article): string {
-  if (article.searchText) return article.searchText;
-
-  const cached = lowerCache.get(article);
+  const cached = foldedCache.get(article);
   if (cached !== undefined) return cached;
 
-  const text = rawSearchableText(article).toLowerCase();
-  lowerCache.set(article, text);
+  const text = foldLower(article.searchText ?? rawSearchableText(article));
+  foldedCache.set(article, text);
   return text;
+}
+
+function rawFoldedText(article: Article): string {
+  return foldAccent(rawSearchableText(article));
 }
 
 export function articleMatches(
@@ -64,24 +75,27 @@ export function articleMatches(
   if (options.regex) {
     // articleMatches runs once per article; compile the pattern only when the
     // query or case-sensitivity changes, not thousands of times per keystroke.
-    const key = `${caseSensitive ? '1' : '0'}\u0000${needle}`;
+    const folded = foldAccent(needle);
+    const key = `${caseSensitive ? '1' : '0'}\u0000${folded}`;
     if (!regexCache || regexCache.key !== key) {
       try {
-        regexCache = { key, pattern: new RegExp(needle, caseSensitive ? '' : 'i') };
+        regexCache = { key, pattern: new RegExp(folded, caseSensitive ? '' : 'i') };
       } catch {
         regexCache = { key, pattern: null };
       }
     }
     if (!regexCache.pattern) return false;
-    return regexCache.pattern.test(fullText ? rawSearchableText(article) : titleText);
+    return regexCache.pattern.test(
+      foldAccent(fullText ? rawSearchableText(article) : titleText)
+    );
   }
 
   if (!fullText) {
     return caseSensitive
-      ? titleText.includes(needle)
-      : titleText.toLowerCase().includes(needle.toLowerCase());
+      ? foldAccent(titleText).includes(foldAccent(needle))
+      : foldLower(titleText).includes(foldLower(needle));
   }
 
-  if (caseSensitive) return rawSearchableText(article).includes(needle);
-  return searchableText(article).includes(needle.toLowerCase());
+  if (caseSensitive) return rawFoldedText(article).includes(foldAccent(needle));
+  return searchableText(article).includes(foldLower(needle));
 }

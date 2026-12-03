@@ -23,7 +23,7 @@ export function TopBar({ onMenu, onSettings }: TopBarProps) {
   const activeFolder = folderNameFromViewId(state.ui.activeFeedId);
   const heading = activeFolder ?? activeFeed?.title ?? t('All articles');
 
-  const { total, unread: unreadInView } = useVisibleArticlesContext();
+  const { total, unread: unreadInView, loading } = useVisibleArticlesContext();
 
   const anyLoading = Object.values(state.feedState).some((f) => f.status === 'loading');
   const updatedAt = lastUpdatedAt(state.feedState);
@@ -49,7 +49,9 @@ export function TopBar({ onMenu, onSettings }: TopBarProps) {
           {heading}
         </h1>
         <p className="topbar__meta">
-          {plural(total, '{count} article', '{count} articles')}
+          {loading && total === 0
+            ? t('Loading articles…')
+            : plural(total, '{count} article', '{count} articles')}
           {unreadInView > 0 && (
             <span className="topbar__unread">
               {` · ${plural(unreadInView, '{count} unread', '{count} unread')}`}

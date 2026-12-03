@@ -8,6 +8,8 @@ export interface ListQuery {
   /** Undefined means every feed. */
   feedIds?: string[];
   filter?: 'all' | 'unread' | 'starred';
+  /** Independent unread constraint; used for the view's unread count. */
+  unread?: boolean;
   query?: string;
   /** Only articles published before this timestamp (ms). */
   before?: number;
@@ -54,7 +56,11 @@ export interface ArticleRepo {
   upsert(feedId: string, articles: Article[], mode: 'merge' | 'replace'): Promise<void>;
   /** Ids from `ids` that already exist for the feed; avoids scanning a whole feed. */
   existingIds?(feedId: string, ids: string[]): Promise<string[]>;
-  setRead(ids: string[], read: boolean): Promise<void>;
+  setRead(
+    ids: string[],
+    read: boolean,
+    onProgress?: (done: number, total: number) => void
+  ): Promise<void>;
   setStarred(ids: string[], starred: boolean): Promise<void>;
   replaceReadIds(ids: Record<string, true>): Promise<void>;
   replaceStarredIds(ids: Record<string, true>): Promise<void>;

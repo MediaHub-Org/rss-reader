@@ -125,7 +125,11 @@ export class WebArticleRepo implements ArticleRepo {
     await saveArticles(feedId, next);
   }
 
-  async setRead(ids: string[], read: boolean): Promise<void> {
+  async setRead(
+    ids: string[],
+    read: boolean,
+    onProgress?: (done: number, total: number) => void
+  ): Promise<void> {
     if (!ids.length) return;
     const next = { ...this.read };
     for (const id of ids) {
@@ -134,6 +138,7 @@ export class WebArticleRepo implements ArticleRepo {
     }
     this.read = next;
     await saveReadIds(next);
+    onProgress?.(ids.length, ids.length);
   }
 
   async setStarred(ids: string[], starred: boolean): Promise<void> {

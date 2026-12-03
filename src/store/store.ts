@@ -48,6 +48,8 @@ import {
 const HYDRATED_ARTICLE_LIMIT = 500;
 const REFRESH_STAGGER_MS = 250;
 const REFRESH_CONCURRENCY = 8;
+/** Show a progress toast when a bulk read/unread write spans several batches. */
+const BULK_PROGRESS_AT = 1000;
 
 let toastSeq = 0;
 
@@ -1598,23 +1600,44 @@ export class Store {
       else delete next[id];
     }
     this.update({ readIds: next, stateRevision: this.state.stateRevision + 1 });
+
     const repo = this.repo;
     if (repo) {
-      void repo.setRead(ids, read).then(() => this.scheduleFeedCounts());
+      if (ids.length >= BULK_PROGRESS_AT) {
+        const toastId = ++toastSeq;
+        const label = (done: number) =>
+          t(
+            read
+              ? 'Marking {done} of {total} as read…'
+              : 'Marking {done} of {total} as unread…',
+            { done, total: ids.length }
+          );
+        this.update({ toasts: [{ id: toastId, kind: 'info', text: label(0) }] });
+        try {
+          await repo.setRead(ids, read, (done) =>
+            this.update({ toasts: [{ id: toastId, kind: 'info', text: label(done) }] })
+          );
+        } finally {
+          this.dismissToast(toastId);
+        }
+      } else {
+        await repo.setRead(ids, read);
+      }
+      this.scheduleFeedCounts();
     }
     this.mirrorNativeState();
   }
 
   toggleRead(articleId: string): void {
-    this.setRead([articleId], !this.state.readIds[articleId]);
+    void this.setRead([articleId], !this.state.readIds[articleId]);
   }
 
-  markAllRead(articleIds: string[]): void {
-    this.setRead(articleIds, true);
+  markAllRead(articleIds: string[]): Promise<void> {
+    return this.setRead(articleIds, true);
   }
 
-  markAllUnread(articleIds: string[]): void {
-    this.setRead(articleIds, false);
+  markAllUnread(articleIds: string[]): Promise<void> {
+    return this.setRead(articleIds, false);
   }
 
   /* ----------------------------------- UI --------------------------------- */

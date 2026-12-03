@@ -8,8 +8,11 @@
 //! cache must not lose what you have already read, and an id can be marked
 //! before its article is cached again.
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::Connection;
 use std::path::Path;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Bump when `SCHEMA` changes. Migrations run once per database.
 pub const SCHEMA_VERSION: i32 = 1;
@@ -104,7 +107,47 @@ pub fn open_in_memory() -> Result<Connection, String> {
 }
 
 fn configure(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(PRAGMAS).map_err(|err| err.to_string())
+    conn.execute_batch(PRAGMAS).map_err(|err| err.to_string())?;
+    register_fold(conn, "fold_lower", true)?;
+    register_fold(conn, "fold_accent", false)?;
+    Ok(())
+}
+
+/// Diacritic-insensitive text, optionally lower-cased. Used by the SQL search
+/// path so short queries behave like the trigram FTS index, which ignores
+/// accents and case.
+#[allow(dead_code)] // Called from SQL (`fold_lower(...)`), not from Rust.
+pub fn fold_lower(value: &str) -> String {
+    fold(value, true)
+}
+
+pub fn fold_accent(value: &str) -> String {
+    fold(value, false)
+}
+
+fn fold(value: &str, lower: bool) -> String {
+    let stripped: String = value
+        .nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .collect();
+    if lower {
+        stripped.to_lowercase()
+    } else {
+        stripped
+    }
+}
+
+fn register_fold(conn: &Connection, name: &str, lower: bool) -> Result<(), String> {
+    conn.create_scalar_function(
+        name,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |ctx| {
+            let value: String = ctx.get(0)?;
+            Ok(fold(&value, lower))
+        },
+    )
+    .map_err(|err| err.to_string())
 }
 
 /// Idempotent: every object is `IF NOT EXISTS`, so a crash halfway through is
@@ -126,6 +169,15 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folds_accents_case_and_greek_marks() {
+        assert_eq!(fold_lower("Café"), "cafe");
+        assert_eq!(fold_accent("Café"), "Cafe");
+        assert_eq!(fold_lower("Αθήνα"), "αθηνα");
+        assert_eq!(fold_accent("Αθήνα"), "Αθηνα");
+        assert_eq!(fold_lower("emoji 🚀 stays"), "emoji 🚀 stays");
+    }
 
     #[test]
     fn creates_the_schema_and_is_idempotent() {

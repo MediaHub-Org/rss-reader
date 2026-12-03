@@ -80,7 +80,12 @@ export function ArticleOverlay() {
     };
   }, []);
 
-  const { ids } = useVisibleArticlesContext();
+  const { ids, ensureIds } = useVisibleArticlesContext();
+
+  // Full-view ids are resolved only when the reader opens, not at startup.
+  useEffect(() => {
+    ensureIds();
+  }, [ensureIds]);
 
   const article = useMemo(
     () =>

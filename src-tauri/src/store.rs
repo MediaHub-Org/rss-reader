@@ -85,6 +85,8 @@ pub struct ListQuery {
     #[serde(default)]
     pub filter: Option<String>,
     #[serde(default)]
+    pub unread: Option<bool>,
+    #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]
     pub before: Option<i64>,
@@ -607,7 +609,7 @@ impl Db {
         if needle.is_empty() {
             return self.list_sql(query);
         }
-        let pattern = regex::RegexBuilder::new(needle)
+        let pattern = regex::RegexBuilder::new(&db::fold_accent(needle))
             .case_insensitive(!search.case_sensitive)
             .build();
         let Ok(pattern) = pattern else {
@@ -653,7 +655,7 @@ impl Db {
                     article.author.clone().unwrap_or_default()
                 )
             };
-            if pattern.is_match(&haystack) {
+            if pattern.is_match(&db::fold_accent(&haystack)) {
                 matched.push(article);
             }
         }
@@ -899,6 +901,9 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
         Some("starred") => clauses.push("COALESCE(s.starred, 0) = 1".into()),
         _ => {}
     }
+    if query.unread.unwrap_or(false) {
+        clauses.push("COALESCE(s.read, 0) = 0".into());
+    }
 
     if let Some(before) = query.before {
         clauses.push("a.published_at < ?".into());
@@ -918,9 +923,9 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
                 "a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')"
             };
             if search.case_sensitive {
-                clauses.push(format!("instr({text}, ?) > 0"));
+                clauses.push(format!("instr(fold_accent({text}), fold_accent(?)) > 0"));
             } else {
-                clauses.push(format!("instr(lower({text}), lower(?)) > 0"));
+                clauses.push(format!("instr(fold_lower({text}), fold_lower(?)) > 0"));
             }
             params.push(Value::Text(needle.to_string()));
         } else if search.full_text {
@@ -930,7 +935,7 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
             params.push(Value::Text(quote_fts(needle)));
         } else {
             clauses.push(
-                "instr(lower(a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')), lower(?)) > 0"
+                "instr(fold_lower(a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')), fold_lower(?)) > 0"
                     .into(),
             );
             params.push(Value::Text(needle.to_string()));
@@ -1544,6 +1549,35 @@ mod tests {
     }
 
     #[test]
+    fn search_folds_accents_like_fts() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![article("f1-a", "f1", 1, "Café naïve Αθήνα", "body")],
+            "replace".into(),
+        )
+        .unwrap();
+
+        let query = |text: &str, case_sensitive: bool, regex: bool| ListQuery {
+            query: Some(text.into()),
+            search: Some(SearchOptions {
+                full_text: false,
+                case_sensitive,
+                regex,
+            }),
+            limit: Some(10),
+            ..Default::default()
+        };
+
+        assert_eq!(list(&db, query("cafe", false, false)).total, 1);
+        assert_eq!(list(&db, query("ΑΘΗΝΑ", false, false)).total, 1);
+        assert_eq!(list(&db, query("naive", false, false)).total, 1);
+        assert_eq!(list(&db, query("naïve", true, false)).total, 1);
+        assert_eq!(list(&db, query("NAÏVE", true, false)).total, 0);
+        assert_eq!(list(&db, query("cafe", false, true)).total, 1);
+    }
+
+    #[test]
     fn fts_finds_substrings_and_phrases() {
         let db = mem_db();
         db.upsert(
@@ -1637,6 +1671,28 @@ mod tests {
         );
         assert_eq!(unread.items.len(), 1);
         assert_eq!(unread.items[0].id, "f1-b");
+
+        let unread_only = list(
+            &db,
+            ListQuery {
+                unread: Some(true),
+                limit: Some(10),
+                ..Default::default()
+            },
+        );
+        assert_eq!(unread_only.total, 2);
+
+        let unread_starred = list(
+            &db,
+            ListQuery {
+                feed_ids: Some(vec!["f1".into()]),
+                filter: Some("starred".into()),
+                unread: Some(true),
+                limit: Some(1),
+                ..Default::default()
+            },
+        );
+        assert_eq!(unread_starred.total, 1);
 
         let starred = list(
             &db,

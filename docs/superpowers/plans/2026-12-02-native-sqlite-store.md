@@ -266,12 +266,12 @@
 - [x] **3. Atomic restore.** Native restore stages every feed in a temp table and swaps it in one transaction; abort keeps the old cache. The web backend writes first and removes absent feeds afterwards, never clearing first.
 - [x] **4. Storage maintenance.** Settings → Data → “Compact database” runs `wal_checkpoint(TRUNCATE)`, `VACUUM` and `PRAGMA optimize`, then reports the new size. Verified on a temp file DB.
 - [x] **5. Cheaper refresh.** `store_existing_ids` checks only the articles a feed just offered instead of listing the whole feed.
-- [ ] **6. Paged-view polish.** Keep the loaded window on read; avoid fetching all ids at startup; remove the 0-count flash.
-- [ ] **7. Search parity.** Normalise accents/Unicode for the non-FTS path.
-- [ ] **8. Bulk-action progress.** Show “marking X of Y” while chunked writes run.
-- [ ] **9. Desktop e2e.** `tauri-driver` against a temporary database.
+- [x] **6. Paged-view polish.** Startup no longer fetches every id: the hook loads one page plus an unread count, resolves the full id list only when the reader opens, keeps the loaded window on read/star (instead of jumping to page 1) and shows “Loading articles…” instead of a 0-count flash.
+- [x] **7. Search parity.** `fold_lower`/`fold_accent` SQL functions (NFD + combining-mark strip) make short, case-sensitive and regex searches ignore accents like the FTS index; the web search folds the same way. Tests cover accents, Greek and case sensitivity.
+- [x] **8. Bulk-action progress.** Bulk read/unread writes show “Marking X of Y…” while the 1 000-id batches run, then the normal result toast. The sidebar and date menu await the write.
+- [x] **9. Desktop smoke.** `npm run test:desktop` launches the built exe against an isolated `RSS_READER_APP_DATA_DIR`/WebView2 profile and verifies SQLite upsert/list, read state, gzip backup contents and staged-restore abort over CDP. 10/10 checks; the real library is never touched.
 
-**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: 189 TS tests, 43 Rust, e2e 180/180, PWA 18/18, NSIS installer **2.96 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**; staged restore abort left the live count at 47,515. Tag/push pending owner approval.
+**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **191 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 10/10, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
 
 ## Rollout
 

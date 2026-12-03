@@ -188,6 +188,8 @@ process is documented in [docs/RELEASING.md](docs/RELEASING.md).
   before state. If the desktop database cannot be opened, the app falls back to
   the previous IndexedDB cache and says so; setting
   `localStorage['rss-reader:store'] = 'web'` forces that path.
+  `RSS_READER_APP_DATA_DIR` moves the SQLite file and snapshots to another folder
+  (used by `npm run test:desktop`, and useful for a portable run).
 - **Fetching:** the web build tries a direct fetch, then the app's own local `/proxy`
   (or `VITE_PROXY_URL`). There is no third-party proxy: feed URLs only reach the feed's
   own origin. The desktop build makes one native Rust request with validators and

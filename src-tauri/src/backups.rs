@@ -51,11 +51,17 @@ pub struct AutoBackupList {
     pub items: Vec<AutoBackupInfo>,
 }
 
+/// Directory that holds the SQLite file and the snapshots. The env override
+/// keeps the desktop smoke test (and portable runs) away from the real profile.
+fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("RSS_READER_APP_DATA_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    app.path().app_data_dir().map_err(|err| err.to_string())
+}
+
 fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map(|dir| dir.join("backups"))
-        .map_err(|err| err.to_string())
+    Ok(app_data_dir(app)?.join("backups"))
 }
 
 fn now_ms() -> u64 {

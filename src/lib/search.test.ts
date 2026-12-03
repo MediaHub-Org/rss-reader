@@ -69,3 +69,27 @@ describe('search options', () => {
     expect(articleMatches(a, 'Special', { fullText: true })).toBe(true);
   });
 });
+
+describe('accent folding', () => {
+  const accented = article({
+    title: 'Café naïve Αθήνα',
+    summary: 'Résumé',
+    contentHtml: '<p>Crème brûlée.</p>',
+    author: '',
+  });
+
+  it('matches accents both ways in every mode', () => {
+    expect(articleMatches(accented, 'cafe')).toBe(true);
+    expect(articleMatches(accented, 'Café')).toBe(true);
+    expect(articleMatches(accented, 'naive', { fullText: false })).toBe(true);
+    expect(articleMatches(accented, 'ΑΘΗΝΑ', { fullText: false })).toBe(true);
+    expect(articleMatches(accented, 'creme brulee')).toBe(true);
+    expect(articleMatches(accented, 'cafe', { regex: true })).toBe(true);
+  });
+
+  it('keeps case sensitivity while ignoring accents', () => {
+    expect(articleMatches(accented, 'Cafe', { caseSensitive: true })).toBe(true);
+    expect(articleMatches(accented, 'cafe', { caseSensitive: true })).toBe(false);
+    expect(articleMatches(accented, 'ΝΑΪΒΕ', { caseSensitive: true })).toBe(false);
+  });
+});

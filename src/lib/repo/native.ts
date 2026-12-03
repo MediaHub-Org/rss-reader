@@ -152,11 +152,17 @@ export class NativeArticleRepo implements ArticleRepo {
     return call('store_restore_abort');
   }
 
-  async setRead(ids: string[], read: boolean): Promise<void> {    for (let index = 0; index < ids.length; index += STATE_BATCH) {
+  async setRead(
+    ids: string[],
+    read: boolean,
+    onProgress?: (done: number, total: number) => void
+  ): Promise<void> {
+    for (let index = 0; index < ids.length; index += STATE_BATCH) {
       await call('store_set_read', {
         ids: ids.slice(index, index + STATE_BATCH).map(wellFormed),
         read,
       });
+      onProgress?.(Math.min(index + STATE_BATCH, ids.length), ids.length);
     }
   }
 

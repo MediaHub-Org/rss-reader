@@ -23,6 +23,7 @@ npm run check
 npm run test:e2e     # needs npm run dev on :5173
 npm run build
 npm run test:pwa     # needs npm run serve on :4173
+npm run test:desktop # Windows only; needs npx tauri build --bundles nsis
 ```
 
 `npm run check` runs TypeScript, Vitest, Rust fmt/clippy and the Rust tests.

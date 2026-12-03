@@ -249,13 +249,12 @@ export function Sidebar({
     else if (event.key === 'Escape') setRenamingFolder(null);
   };
 
-  const setArticlesRead = (ids: string[], read: boolean, label: string) => {
+  const setArticlesRead = async (ids: string[], read: boolean, label: string) => {
     if (!ids.length) {
       store.notify('info', t('No cached articles in this view yet.'));
       return;
     }
-    if (read) store.markAllRead(ids);
-    else store.markAllUnread(ids);
+    await (read ? store.markAllRead(ids) : store.markAllUnread(ids));
     store.notify(
       'success',
       t(read ? 'Marked all as read — {label}' : 'Marked all as unread — {label}', { label })

@@ -30,7 +30,7 @@ export function MarkReadMenu() {
     if (!ids.length) {
       store.notify('info', 'Nothing to mark as read');
     } else {
-      store.setRead(ids, true);
+      await store.setRead(ids, true);
       store.notify('success', `Marked ${countLabel(ids.length, 'article')} as read`);
     }
     close();
