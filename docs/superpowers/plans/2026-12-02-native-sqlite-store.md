@@ -271,7 +271,7 @@
 - [x] **8. Bulk-action progress.** Bulk read/unread writes show “Marking X of Y…” while the 1 000-id batches run, then the normal result toast. The sidebar and date menu await the write.
 - [x] **9. Desktop smoke.** `npm run test:desktop` launches the built exe against an isolated `RSS_READER_APP_DATA_DIR`/WebView2 profile and verifies SQLite upsert/list, read state, gzip backup contents and staged-restore abort over CDP. 10/10 checks; the real library is never touched.
 
-**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **192 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 10/10, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
+**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **192 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 11/11, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
 
 ## Rollout
 

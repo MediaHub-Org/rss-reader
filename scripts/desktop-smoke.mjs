@@ -131,11 +131,18 @@ try {
       const out = {};
       out.empty = await invoke('store_stats');
       const article = {
-        id: 'smoke-1', feedId: 'smoke', title: 'Smoke', summary: '',
+        id: 'smoke-1', feedId: 'smoke', title: 'Café Smoke', summary: '',
         contentHtml: '<p>body</p>', publishedAt: Date.now(),
       };
       await invoke('store_upsert', { feedId: 'smoke', articles: [article], mode: 'replace' });
       out.list = await invoke('store_list', { query: { limit: 10 } });
+      out.search = await invoke('store_list', {
+        query: {
+          query: 'cafe',
+          search: { fullText: false, caseSensitive: false, regex: false },
+          limit: 5,
+        },
+      });
       await invoke('store_set_read', { ids: ['smoke-1'], read: true });
       out.counts = await invoke('store_counts');
       out.backup = await invoke('store_create_auto_backup', {
@@ -158,6 +165,7 @@ try {
     'Article round-trips through SQLite',
     result.list.total === 1 && result.list.items[0]?.id === 'smoke-1'
   );
+  check('Accent-insensitive search works', result.search.total === 1);
   check('Read state writes', result.counts.smoke?.unread === 0);
   check('Auto backup reports bytes', result.backup.bytes > 0);
   check('Staged restore is invisible until commit', result.duringRestore === 1);
