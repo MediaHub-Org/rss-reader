@@ -152,6 +152,11 @@ export function BackupsDialog({ open, onClose }: BackupsDialogProps) {
             <p className="field__hint">
               {t('The desktop app keeps the last 7 daily snapshots — subscriptions, read state, preferences and cached articles. They stay on this device.')}
             </p>
+            {busy === 'restore' && (
+              <p className="field__hint" role="status">
+                {t('Restoring backup… This can take a minute for a large library.')}
+              </p>
+            )}
             {list.directory && (
               <p className="backup-path">
                 Folder: <code>{list.directory}</code>
