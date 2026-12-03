@@ -259,6 +259,7 @@ const es: Record<string, string> = {
   'Restore this backup?': '¿Restaurar esta copia?',
   'Delete this backup?': '¿Eliminar esta copia?',
   'Restore': 'Restaurar',
+  'Restoring backup…': 'Restaurando copia…',
   'Loading backups…': 'Cargando copias…',
   'No snapshots yet.': 'Aún no hay copias.',
   'Local storage': 'Almacenamiento local',

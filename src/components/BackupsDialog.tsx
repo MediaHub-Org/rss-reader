@@ -4,7 +4,7 @@ import {
   createAutoBackup,
   deleteAutoBackup,
   listAutoBackups,
-  readAutoBackup,
+  restoreAutoBackup,
   type AutoBackupInfo,
   type AutoBackupList,
 } from '../lib/backups';
@@ -79,12 +79,17 @@ export function BackupsDialog({ open, onClose }: BackupsDialogProps) {
         return;
       }
 
-      const text = await readAutoBackup(item.name);
+      store.notify('info', t('Restoring backup…'));
+      const text = await restoreAutoBackup(item.name);
       const parsed = importSubscriptions(text);
-      const result = await applyImport(parsed, { replace: true });
+      if (!parsed.full) await store.abortStagedRestore();
+      const result = parsed.full
+        ? await applyImport(parsed, { replace: true, staged: true })
+        : await applyImport(parsed, { replace: true });
       store.notify(result.changed ? 'success' : 'info', result.message);
       onClose();
     } catch (err) {
+      await store.abortStagedRestore();
       store.notify(
         'error',
         err instanceof ImportError

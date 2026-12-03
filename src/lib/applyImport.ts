@@ -25,7 +25,7 @@ export interface AppliedImport {
 
 export async function applyImport(
   pending: ImportResult,
-  options: { replace?: boolean } = {}
+  options: { replace?: boolean; staged?: boolean } = {}
 ): Promise<AppliedImport> {
   const replace = Boolean(options.replace);
   const state = store.getSnapshot();
@@ -38,6 +38,9 @@ export async function applyImport(
     // replace them with the live feed before the restore finishes.
     skipRefresh: pending.full,
     replace,
+    // A full snapshot restore must keep the ids the articles were exported
+    // with; otherwise a URL collision would leave them under another feed.
+    preserveIds: replace && Boolean(pending.full),
   });
 
   let readCount = 0;
@@ -59,11 +62,15 @@ export async function applyImport(
     ruleCount = replace ? store.replaceRules(pending.rules) : store.mergeRules(pending.rules);
   }
 
-  const articleCount = pending.articles
-    ? await store.restoreArticles(pending.articles, {
-        replace: replace && Boolean(pending.full),
-      })
-    : 0;
+  let articleCount = 0;
+  if (options.staged) {
+    // Rust already read the snapshot into the staging table; only swap it in.
+    articleCount = await store.commitStagedRestore();
+  } else if (pending.articles) {
+    articleCount = await store.restoreArticles(pending.articles, {
+      replace: replace && Boolean(pending.full),
+    });
+  }
 
   if (pending.preferences) store.setPreferences(pending.preferences);
 

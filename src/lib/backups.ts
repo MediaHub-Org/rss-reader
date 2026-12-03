@@ -67,6 +67,11 @@ export async function readAutoBackup(name: string): Promise<string> {
   return invokeDesktop<string>('read_auto_backup', { name });
 }
 
+/** Desktop: stream a snapshot into SQLite and return metadata-only JSON. */
+export async function restoreAutoBackup(name: string): Promise<string> {
+  return invokeDesktop<string>('store_restore_auto_backup', { name });
+}
+
 export async function deleteAutoBackup(name: string): Promise<void> {
   await invokeDesktop('delete_auto_backup', { name });
 }

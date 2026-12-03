@@ -5,28 +5,44 @@
 //! exposes them to the Backups dialog. Nothing leaves the device.
 
 use flate2::read::GzDecoder;
+#[cfg(desktop)]
 use flate2::write::GzEncoder;
+#[cfg(desktop)]
 use flate2::Compression;
-use serde::{Deserialize, Serialize};
+#[cfg(desktop)]
+use serde::Deserialize;
+use serde::Serialize;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(desktop)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(desktop)]
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 #[cfg(desktop)]
-use crate::store::Db;
+use crate::store::{Article, Db};
+#[cfg(desktop)]
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+#[cfg(desktop)]
+use serde::Deserializer;
+#[cfg(desktop)]
+use std::fmt;
 
 const PREFIX: &str = "rss-reader-backup-";
 const LEGACY_SUFFIX: &str = ".json";
 const SUFFIX: &str = ".json.gz";
+#[cfg(desktop)]
 const MAX_BACKUPS: usize = 7;
 
+#[cfg(desktop)]
 const README: &str = "RSS Reader backup\n\nrss-reader-backup.json contains subscriptions, groups, read/starred state,\nrules, preferences and cached articles. Import the ZIP from RSS Reader;\nthere is no need to extract it manually.\n";
 
 /// The small, renderer-owned half of a backup. Articles and read/starred state
 /// come from SQLite inside one read transaction, so the file is a consistent
 /// snapshot even while a refresh is running.
+#[cfg(desktop)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupMeta {
@@ -64,6 +80,7 @@ fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_data_dir(app)?.join("backups"))
 }
 
+#[cfg(desktop)]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -107,6 +124,7 @@ fn list_in(dir: &Path) -> Vec<AutoBackupInfo> {
     items
 }
 
+#[cfg(desktop)]
 fn prune(dir: &Path) {
     let mut items = list_in(dir);
     while items.len() > MAX_BACKUPS {
@@ -117,6 +135,7 @@ fn prune(dir: &Path) {
     }
 }
 
+#[cfg(desktop)]
 fn write_to<F>(dir: &Path, fill: F) -> Result<AutoBackupInfo, String>
 where
     F: FnOnce(&mut GzEncoder<fs::File>) -> Result<(), String>,
@@ -156,7 +175,9 @@ where
     })
 }
 
-fn read_named(app: &AppHandle, name: &str) -> Result<String, String> {
+/// Open a snapshot as a stream; the gzip decoder never materialises the whole
+/// JSON string.
+fn open_named(app: &AppHandle, name: &str) -> Result<Box<dyn Read>, String> {
     let stamp = backup_stamp(name).ok_or("Invalid backup name.")?;
     let dir = backup_dir(app)?;
     let compressed = dir.join(format!("{PREFIX}{stamp}{SUFFIX}"));
@@ -169,10 +190,24 @@ fn read_named(app: &AppHandle, name: &str) -> Result<String, String> {
     } else {
         dir.join(format!("{PREFIX}{stamp}{LEGACY_SUFFIX}"))
     };
-    let bytes = fs::read(path).map_err(|err| err.to_string())?;
-    decode_backup(bytes, is_compressed)
+    let file = fs::File::open(path).map_err(|err| err.to_string())?;
+    if is_compressed {
+        Ok(Box::new(GzDecoder::new(file)))
+    } else {
+        Ok(Box::new(file))
+    }
 }
 
+fn read_named(app: &AppHandle, name: &str) -> Result<String, String> {
+    let mut reader = open_named(app, name)?;
+    let mut text = String::new();
+    reader
+        .read_to_string(&mut text)
+        .map_err(|err| err.to_string())?;
+    Ok(text)
+}
+
+#[cfg(test)]
 fn decode_backup(bytes: Vec<u8>, compressed: bool) -> Result<String, String> {
     if compressed {
         let mut decoder = GzDecoder::new(bytes.as_slice());
@@ -196,6 +231,217 @@ fn delete_named(app: &AppHandle, name: &str) -> Result<(), String> {
         dir.join(format!("{PREFIX}{stamp}{LEGACY_SUFFIX}"))
     };
     fs::remove_file(path).map_err(|err| err.to_string())
+}
+
+/* --------------------------- restore (desktop) --------------------------- */
+
+/// Metadata captured while articles stream straight into the staging table.
+#[cfg(desktop)]
+#[derive(Default)]
+struct RestoreMeta {
+    version: Option<u32>,
+    feeds: Option<serde_json::Value>,
+    folders: Option<serde_json::Value>,
+    read_ids: Option<serde_json::Value>,
+    starred_ids: Option<serde_json::Value>,
+    rules: Option<serde_json::Value>,
+    preferences: Option<serde_json::Value>,
+}
+
+#[cfg(desktop)]
+struct RestoreSeed<'a> {
+    db: &'a Db,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> DeserializeSeed<'de> for RestoreSeed<'a> {
+    type Value = RestoreMeta;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(RestoreVisitor { db: self.db })
+    }
+}
+
+#[cfg(desktop)]
+struct RestoreVisitor<'a> {
+    db: &'a Db,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> Visitor<'de> for RestoreVisitor<'a> {
+    type Value = RestoreMeta;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("an RSS Reader backup object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut meta = RestoreMeta::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "version" => meta.version = Some(map.next_value()?),
+                "feeds" => meta.feeds = Some(map.next_value()?),
+                "folders" => meta.folders = Some(map.next_value()?),
+                "readIds" => meta.read_ids = Some(map.next_value()?),
+                "starredIds" => meta.starred_ids = Some(map.next_value()?),
+                "rules" => meta.rules = Some(map.next_value()?),
+                "preferences" => meta.preferences = Some(map.next_value()?),
+                "articles" => {
+                    map.next_value_seed(ArticlesSeed { db: self.db })?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(meta)
+    }
+}
+
+#[cfg(desktop)]
+struct ArticlesSeed<'a> {
+    db: &'a Db,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> DeserializeSeed<'de> for ArticlesSeed<'a> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(ArticlesVisitor { db: self.db })
+    }
+}
+
+#[cfg(desktop)]
+struct ArticlesVisitor<'a> {
+    db: &'a Db,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> Visitor<'de> for ArticlesVisitor<'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a map of feed ids to article arrays")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        while let Some(feed_id) = map.next_key::<String>()? {
+            map.next_value_seed(FeedArticlesSeed {
+                db: self.db,
+                feed_id,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(desktop)]
+struct FeedArticlesSeed<'a> {
+    db: &'a Db,
+    feed_id: String,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> DeserializeSeed<'de> for FeedArticlesSeed<'a> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(FeedArticlesVisitor {
+            db: self.db,
+            feed_id: self.feed_id,
+        })
+    }
+}
+
+#[cfg(desktop)]
+struct FeedArticlesVisitor<'a> {
+    db: &'a Db,
+    feed_id: String,
+}
+
+#[cfg(desktop)]
+impl<'de, 'a> Visitor<'de> for FeedArticlesVisitor<'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("an array of cached articles")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut batch: Vec<Article> = Vec::with_capacity(256);
+        while let Some(article) = seq.next_element::<Article>()? {
+            batch.push(article);
+            if batch.len() >= 256 {
+                self.db
+                    .restore_feed(self.feed_id.clone(), std::mem::take(&mut batch))
+                    .map_err(A::Error::custom)?;
+            }
+        }
+        if !batch.is_empty() {
+            self.db
+                .restore_feed(self.feed_id, batch)
+                .map_err(A::Error::custom)?;
+        }
+        Ok(())
+    }
+}
+
+/// Parse a snapshot straight into `articles_restore` and return the small
+/// metadata half as JSON. The renderer never sees the article payload.
+#[cfg(desktop)]
+fn parse_backup_meta<R: Read>(reader: R, db: &Db) -> Result<String, String> {
+    db.restore_begin()?;
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    let seed = RestoreSeed { db };
+    let meta = match seed.deserialize(&mut deserializer) {
+        Ok(meta) => meta,
+        Err(err) => {
+            let _ = db.restore_abort();
+            return Err(format!("Invalid backup JSON: {err}"));
+        }
+    };
+
+    let metadata = serde_json::json!({
+        "app": "rss-reader",
+        "version": meta.version.unwrap_or(1),
+        "feeds": meta.feeds.unwrap_or_else(|| serde_json::json!([])),
+        "folders": meta.folders.unwrap_or_else(|| serde_json::json!([])),
+        "readIds": meta.read_ids.unwrap_or_else(|| serde_json::json!([])),
+        "starredIds": meta.starred_ids.unwrap_or_else(|| serde_json::json!([])),
+        "rules": meta.rules.unwrap_or_else(|| serde_json::json!([])),
+        "preferences": meta.preferences.unwrap_or_else(|| serde_json::json!({})),
+    });
+    serde_json::to_string(&metadata).map_err(|err| err.to_string())
+}
+
+#[cfg(desktop)]
+pub async fn restore_auto_backup(app: &AppHandle, db: Db, name: String) -> Result<String, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reader = open_named(&app, &name)?;
+        parse_backup_meta(reader, &db)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -398,6 +644,65 @@ mod tests {
         assert_eq!(items.len(), MAX_BACKUPS);
         assert!(items.iter().all(|item| item.created_at >= 1_005));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn parses_a_snapshot_into_staging_and_returns_metadata() {
+        let db = Db::in_memory().unwrap();
+        let json = r#"{
+            "app": "rss-reader",
+            "version": 2,
+            "feeds": [{"id": "f1", "url": "https://example.com/feed", "title": "One"}],
+            "folders": ["News"],
+            "readIds": ["f1-a"],
+            "starredIds": [],
+            "rules": [],
+            "preferences": {"theme": "dark"},
+            "articles": {
+                "f1": [
+                    {"id": "f1-a", "feedId": "f1", "title": "A", "summary": "",
+                     "contentHtml": "<p>x</p>", "publishedAt": 1}
+                ]
+            }
+        }"#;
+
+        let metadata = parse_backup_meta(json.as_bytes(), &db).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(parsed["version"], 2);
+        assert_eq!(parsed["feeds"][0]["id"], "f1");
+        assert_eq!(parsed["preferences"]["theme"], "dark");
+        assert!(parsed.get("articles").is_none());
+
+        assert_eq!(db.restore_commit().unwrap(), 1);
+        assert_eq!(db.get("f1-a".into()).unwrap().unwrap().title, "A");
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_bad_snapshot_aborts_without_touching_the_live_cache() {
+        let db = Db::in_memory().unwrap();
+        db.upsert(
+            "f1".into(),
+            vec![Article {
+                id: "f1-live".into(),
+                feed_id: "f1".into(),
+                title: "Live".into(),
+                summary: String::new(),
+                content_html: "<p>live</p>".into(),
+                published_at: 1,
+                ..Default::default()
+            }],
+            "replace".into(),
+        )
+        .unwrap();
+
+        let error = parse_backup_meta(
+            br#"{"version":2,"articles":{"f1":[{"id":"broken"}]}"#.as_slice(),
+            &db,
+        );
+        assert!(error.is_err());
+        assert_eq!(db.get("f1-live".into()).unwrap().unwrap().title, "Live");
     }
 
     #[cfg(desktop)]

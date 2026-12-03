@@ -239,7 +239,7 @@
 
 **Measured (release binary):** 47,234 articles / 346 feeds / 20,000 read; first page **2.2 s**; 100-article page **25 ms**; FTS query **7.7 ms**; Rust process **~30 MB**; SQLite **647 MB**; top bar 46,198 after duplicate collapsing; 30 rows initially with “Load more (70 remaining)”.
 
-**Known follow-ups:** **restoring** a large backup still sends the decompressed JSON to the renderer (export is streamed from SQLite); a streaming importer is the next backup step. Non-FTS search scans the library and folds accents per row (~0.5–1 s on 47k cold-ish pages); the FTS path stays instant. Switching back to `rss-reader:store=web` is one-way. The e2e script is still one file. Code signing remains optional.
+**Known follow-ups:** automatic desktop snapshots now restore in Rust without the article payload, but **manual ZIP imports and PWA/Android restores** still parse the whole JSON in the renderer and keep the 5,000-articles-per-feed guard. Non-FTS search scans the library and folds accents per row (~0.5–1 s on 47k pages); the FTS path stays instant. Switching back to `rss-reader:store=web` is one-way. The e2e script is still one file. Code signing remains optional.
 
 **Files:**
 - Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion
@@ -269,9 +269,10 @@
 - [x] **6. Paged-view polish.** Startup no longer fetches every id: the hook loads one page plus an unread count, resolves the full id list only when the reader opens, keeps the loaded window on read/star (instead of jumping to page 1) and shows “Loading articles…” instead of a 0-count flash.
 - [x] **7. Search parity.** `fold_lower`/`fold_accent` SQL functions (NFD + combining-mark strip) make short, case-sensitive and regex searches ignore accents like the FTS index; the web search folds the same way. Tests cover accents, Greek and case sensitivity.
 - [x] **8. Bulk-action progress.** Bulk read/unread writes show “Marking X of Y…” while the 1 000-id batches run, then the normal result toast. The sidebar and date menu await the write.
-- [x] **9. Desktop smoke.** `npm run test:desktop` launches the built exe against an isolated `RSS_READER_APP_DATA_DIR`/WebView2 profile and verifies SQLite upsert/list, read state, gzip backup contents and staged-restore abort over CDP. 10/10 checks; the real library is never touched.
+- [x] **9. Desktop smoke.** `npm run test:desktop` launches the built exe against an isolated `RSS_READER_APP_DATA_DIR`/WebView2 profile and verifies SQLite upsert/list, read state, gzip backup contents, accent search, staged-restore abort and streaming restore over CDP. 17/17 checks; the real library is never touched.
+- [x] **10. Streaming restore for automatic snapshots.** A custom `serde` visitor reads the `.json.gz` in Rust, stages article batches straight into `articles_restore`, and returns only metadata (feeds, folders, read/starred ids, rules, preferences — ~0.5 MB for 47k articles). Full restores keep the backup feed ids (`preserveIds`) so articles and feeds stay aligned. Measured on the real 64 MB snapshot: **11.5 s parse + 74.5 s commit** for 47,515 articles, no article payload over IPC. Manual ZIP and PWA/Android imports still use the JS parser.
 
-**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **192 TS tests, 45 Rust**, e2e 180/180, PWA 18/18, desktop smoke 11/11, NSIS installer **3.00 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**. Tag/push pending owner approval.
+**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: **194 TS tests, 47 Rust**, e2e 180/180, PWA 18/18, desktop smoke 17/17, NSIS installer **3.01 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**; streaming restore parses in **11.5 s** and commits in **74.5 s**. Tag/push pending owner approval.
 
 ## Rollout
 

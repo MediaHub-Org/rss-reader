@@ -17,7 +17,7 @@ import {
   folderViewId,
 } from '../types';
 import { feedIdForUrl, FeedParseError } from '../lib/feedParser';
-import { resolveImportedFeedId } from '../lib/feedId';
+import { resolveImportedFeedId, isFeedId } from '../lib/feedId';
 import { isRetryDue, retryDelayMs } from '../lib/backoff';
 import { fetchFeedArticles, FeedFetchError } from '../lib/fetchFeed';
 import { queueNewArticles } from '../lib/notifications';
@@ -1221,7 +1221,13 @@ export class Store {
       addedAt?: number;
       keepLimit?: number;
     }>,
-    options: { replace?: boolean; folders?: string[]; skipRefresh?: boolean } = {}
+    options: {
+      replace?: boolean;
+      folders?: string[];
+      skipRefresh?: boolean;
+      /** Full snapshot restore: keep the ids carried by the backup exactly. */
+      preserveIds?: boolean;
+    } = {}
   ): { added: number; updated: number; removed: number; skipped: number } {
     const existingById = new Map(this.state.feeds.map((f) => [f.id, f]));
     const existingByUrl = new Map(this.state.feeds.map((f) => [f.url, f]));
@@ -1249,7 +1255,10 @@ export class Store {
        * backups carry that id so a restore does not add a duplicate; OPML has
        * no id, so an existing feed with the same URL supplies it instead.
        */
-      const id = resolveImportedFeedId(entry.id, validated.url, existingById, existingByUrl);
+      const id =
+        options.preserveIds && isFeedId(entry.id)
+          ? entry.id
+          : resolveImportedFeedId(entry.id, validated.url, existingById, existingByUrl);
       if (seen.has(id)) {
         skipped++;
         continue;
@@ -1269,6 +1278,8 @@ export class Store {
         if (changed) {
           updatedById.set(id, {
             ...prev,
+            // A snapshot restore is authoritative about the stored URL too.
+            url: options.preserveIds ? validated.url : prev.url,
             title: nextTitle,
             folder: nextFolder,
             siteUrl: nextSite,
@@ -1477,6 +1488,25 @@ export class Store {
       this.mirrorNativeState();
     }
     return changed;
+  }
+
+  /**
+   * Finish a snapshot restore whose metadata was already applied. The native
+   * repo swaps the staged table in one transaction and returns the row count.
+   */
+  async commitStagedRestore(): Promise<number> {
+    const repo = this.repo;
+    if (!repo?.commitRestore) return 0;
+    const count = await repo.commitRestore();
+    this.update({ articles: {}, articlesRevision: this.state.articlesRevision + 1 });
+    this.scheduleFeedCounts();
+    this.schedulePersist();
+    return count;
+  }
+
+  /** Drop a staging table after a failed restore. */
+  async abortStagedRestore(): Promise<void> {
+    await this.repo?.abortRestore?.();
   }
 
   /**

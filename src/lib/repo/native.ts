@@ -144,8 +144,8 @@ export class NativeArticleRepo implements ArticleRepo {
     }
   }
 
-  commitRestore(): Promise<void> {
-    return call('store_restore_commit');
+  commitRestore(): Promise<number> {
+    return call<number>('store_restore_commit');
   }
 
   abortRestore(): Promise<void> {

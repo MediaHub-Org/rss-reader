@@ -422,7 +422,7 @@ impl Db {
     /// Swap the staged snapshot in with one transaction: delete the old rows
     /// (which clears the FTS index through its triggers) and copy the staged
     /// rows back, rebuilding the index as they land.
-    pub fn restore_commit(&self) -> Result<(), String> {
+    pub fn restore_commit(&self) -> Result<i64, String> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM articles", [])
@@ -437,9 +437,15 @@ impl Db {
             [],
         )
         .map_err(|err| err.to_string())?;
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM articles_restore", [], |row| {
+                row.get(0)
+            })
+            .map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM articles_restore", [])
             .map_err(|err| err.to_string())?;
-        tx.commit().map_err(|err| err.to_string())
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(count)
     }
 
     pub fn restore_abort(&self) -> Result<(), String> {
@@ -1265,7 +1271,7 @@ pub async fn store_restore_feed(
 }
 
 #[tauri::command]
-pub async fn store_restore_commit(db: State<'_, Db>) -> Result<(), String> {
+pub async fn store_restore_commit(db: State<'_, Db>) -> Result<i64, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || db.restore_commit())
         .await
@@ -1278,6 +1284,17 @@ pub async fn store_restore_abort(db: State<'_, Db>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || db.restore_abort())
         .await
         .map_err(|err| err.to_string())?
+}
+
+/// Parse an automatic snapshot straight into staging and return only metadata.
+#[tauri::command]
+pub async fn store_restore_auto_backup(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    name: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    crate::backups::restore_auto_backup(&app, db, name).await
 }
 
 #[tauri::command]

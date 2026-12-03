@@ -77,6 +77,7 @@ simple download-and-install path.
 - **Local backups** — OPML plus a compressed **ZIP** backup (JSON inside) with subscriptions,
   folders, read state, stars, rules, preferences and every cached article. Plain JSON
   backups remain importable. Desktop writes the snapshot from one SQLite transaction,
+  restores automatic snapshots without loading the article payload into the window,
   keeps seven daily snapshots (`.json.gz`) and can compact the local database from
   Settings → Data.
 - **Media** — YouTube, Vimeo, Spotify, SoundCloud, Deezer and Apple Podcasts play inline
@@ -227,9 +228,10 @@ server/            local app server and the shared feed proxy
 - Switching the desktop app back to its IndexedDB cache (`rss-reader:store=web`) shows
   articles from before the SQLite migration; read/star changes made while in web mode are
   not merged back into SQLite.
-- Exporting a full backup streams from SQLite and stays consistent, but **restoring** one
-  still parses the whole JSON in the renderer. A 50k-article library is fine on a normal
-  desktop; a streaming importer is the next backup improvement.
+- Exporting a full backup streams from SQLite and stays consistent; **desktop automatic
+  snapshots restore in Rust too** (articles go straight into SQLite, only metadata crosses
+  IPC). Manual ZIP imports and PWA/Android restores still parse the whole JSON in the
+  renderer and keep a 5,000-articles-per-feed guard.
 - “Load full content” depends on the page structure and on the proxy being reachable.
 
 ## License

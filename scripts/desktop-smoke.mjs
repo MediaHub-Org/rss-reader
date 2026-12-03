@@ -146,7 +146,12 @@ try {
       await invoke('store_set_read', { ids: ['smoke-1'], read: true });
       out.counts = await invoke('store_counts');
       out.backup = await invoke('store_create_auto_backup', {
-        meta: { feeds: [], folders: [], rules: [], preferences: {} },
+        meta: {
+          feeds: [{ id: 'smoke', url: 'https://example.com/feed', title: 'Smoke' }],
+          folders: [],
+          rules: [],
+          preferences: {},
+        },
       });
       await invoke('store_restore_begin');
       await invoke('store_restore_feed', {
@@ -156,6 +161,13 @@ try {
       out.duringRestore = (await invoke('store_list', { query: { limit: 10 } })).total;
       await invoke('store_restore_abort');
       out.afterAbort = (await invoke('store_list', { query: { limit: 10 } })).total;
+
+      await invoke('store_clear', { keepState: false });
+      out.cleared = (await invoke('store_list', { query: { limit: 10 } })).total;
+      out.meta = await invoke('store_restore_auto_backup', { name: out.backup.name });
+      out.metaParsed = JSON.parse(out.meta);
+      out.restoredCount = await invoke('store_restore_commit');
+      out.afterStreamRestore = (await invoke('store_list', { query: { limit: 10 } })).total;
       return out;
     })()`
   );
@@ -170,6 +182,12 @@ try {
   check('Auto backup reports bytes', result.backup.bytes > 0);
   check('Staged restore is invisible until commit', result.duringRestore === 1);
   check('Abort keeps the live cache', result.afterAbort === 1);
+  check('Streaming restore clears the live cache first', result.cleared === 0);
+  check('Streaming restore returns feeds only', result.metaParsed.feeds?.[0]?.id === 'smoke');
+  check('Streaming metadata has no article payload', result.metaParsed.articles === undefined);
+  check('Streaming metadata keeps read ids', result.metaParsed.readIds?.includes('smoke-1'));
+  check('Streaming restore commits the articles', result.restoredCount === 1);
+  check('Streaming restore leaves one article', result.afterStreamRestore === 1);
 
   const backupDir = path.join(appData, 'backups');
   const files = (await readdir(backupDir)).filter((name) => name.endsWith('.json.gz'));

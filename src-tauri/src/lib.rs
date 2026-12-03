@@ -244,6 +244,7 @@ pub fn run() {
         store::store_restore_feed,
         store::store_restore_commit,
         store::store_restore_abort,
+        store::store_restore_auto_backup,
         store::store_clear,
         store::store_read_ids,
         store::store_starred_ids,

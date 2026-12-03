@@ -69,7 +69,7 @@ export interface ArticleRepo {
   /** Staged restore (native only): old rows survive until `commitRestore`. */
   beginRestore?(): Promise<void>;
   stageRestore?(feedId: string, articles: Article[]): Promise<void>;
-  commitRestore?(): Promise<void>;
+  commitRestore?(): Promise<number>;
   abortRestore?(): Promise<void>;
   exportAll(): Promise<Record<string, Article[]>>;
   importAll(data: Record<string, Article[]>): Promise<void>;
