@@ -262,10 +262,39 @@ export function Sidebar({
     );
   };
 
+  /** Resolve a whole scope, not just the pages cached by the paged view. */
+  const resolveIds = async (
+    scope: 'feed' | 'folder' | 'all',
+    value?: string
+  ): Promise<string[]> => {
+    const repo = store.currentRepo();
+    if (repo?.backend === 'native') {
+      const feedIds =
+        scope === 'feed'
+          ? value
+            ? [value]
+            : []
+          : scope === 'folder'
+            ? state.feeds.filter((feed) => feed.folder?.trim() === value).map((feed) => feed.id)
+            : undefined;
+      return repo.ids({ feedIds });
+    }
+    const list =
+      scope === 'feed'
+        ? (state.articles[value ?? ''] ?? [])
+        : scope === 'folder'
+          ? state.feeds
+              .filter((feed) => feed.folder?.trim() === value)
+              .flatMap((feed) => state.articles[feed.id] ?? [])
+          : Object.values(state.articles).flat();
+    return list.map((article) => article.id);
+  };
+
   const feedContextItems = (feed: Feed): ContextMenuItem[] => {
-    const ids = (state.articles[feed.id] ?? []).map((article) => article.id);
-    const hasUnread = ids.some((id) => !state.readIds[id]);
-    const hasRead = ids.some((id) => state.readIds[id]);
+    const cachedIds = (state.articles[feed.id] ?? []).map((article) => article.id);
+    const count = state.feedCounts[feed.id];
+    const hasUnread = count ? count.unread > 0 : cachedIds.some((id) => !state.readIds[id]);
+    const hasRead = count ? count.total > count.unread : cachedIds.some((id) => state.readIds[id]);
     const notificationsMuted = state.prefs.mutedFeedIds.includes(feed.id);
 
     return [
@@ -282,8 +311,9 @@ export function Sidebar({
         label: t('Mark all as read'),
         disabled: !hasUnread,
         onSelect: () => {
-          const ids = (state.articles[feed.id] ?? []).map((article) => article.id);
-          setArticlesRead(ids, true, feed.title);
+          void resolveIds('feed', feed.id).then((ids) =>
+            setArticlesRead(ids, true, feed.title)
+          );
         },
       },
       {
@@ -291,8 +321,9 @@ export function Sidebar({
         label: t('Mark all as unread'),
         disabled: !hasRead,
         onSelect: () => {
-          const ids = (state.articles[feed.id] ?? []).map((article) => article.id);
-          setArticlesRead(ids, false, feed.title);
+          void resolveIds('feed', feed.id).then((ids) =>
+            setArticlesRead(ids, false, feed.title)
+          );
         },
       },
       ...(notificationsMuted !== null
@@ -322,10 +353,11 @@ export function Sidebar({
 
   const folderContextItems = (name: string): ContextMenuItem[] => {
     const folderFeeds = state.feeds.filter((feed) => feed.folder?.trim() === name);
-    const ids = folderFeeds
-      .flatMap((feed) => state.articles[feed.id] ?? [])
-      .map((article) => article.id);
     const unread = folderFeeds.reduce((sum, feed) => sum + unreadCount(state, feed.id), 0);
+    const total = folderFeeds.reduce(
+      (sum, feed) => sum + (state.feedCounts[feed.id]?.total ?? (state.articles[feed.id]?.length ?? 0)),
+      0
+    );
 
     return [
       {
@@ -341,13 +373,17 @@ export function Sidebar({
         icon: 'eye',
         label: t('Mark folder as read'),
         disabled: unread === 0,
-        onSelect: () => setArticlesRead(ids, true, name),
+        onSelect: () => {
+          void resolveIds('folder', name).then((ids) => setArticlesRead(ids, true, name));
+        },
       },
       {
         icon: 'eyeOff',
         label: t('Mark folder as unread'),
-        disabled: ids.length === 0,
-        onSelect: () => setArticlesRead(ids, false, name),
+        disabled: total === 0,
+        onSelect: () => {
+          void resolveIds('folder', name).then((ids) => setArticlesRead(ids, false, name));
+        },
       },
       { type: 'divider' },
       { icon: 'folderPlus', label: t('New folder'), onSelect: () => beginCreateFolder() },
@@ -371,9 +407,6 @@ export function Sidebar({
   };
 
   const allContextItems = (): ContextMenuItem[] => {
-    const ids = Object.values(state.articles)
-      .flat()
-      .map((article) => article.id);
     return [
       { icon: 'refresh', label: t('Refresh all feeds'), onSelect: () => void store.refreshAll({ force: true }) },
       { type: 'divider' },
@@ -381,13 +414,17 @@ export function Sidebar({
         icon: 'eye',
         label: t('Mark all as read'),
         disabled: totalUnread === 0,
-        onSelect: () => setArticlesRead(ids, true, 'all articles'),
+        onSelect: () => {
+          void resolveIds('all').then((ids) => setArticlesRead(ids, true, 'all articles'));
+        },
       },
       {
         icon: 'eyeOff',
         label: t('Mark all as unread'),
-        disabled: ids.length === 0,
-        onSelect: () => setArticlesRead(ids, false, 'all articles'),
+        disabled: state.feeds.length === 0,
+        onSelect: () => {
+          void resolveIds('all').then((ids) => setArticlesRead(ids, false, 'all articles'));
+        },
       },
       { type: 'divider' },
       { icon: 'folderPlus', label: t('New folder'), onSelect: () => beginCreateFolder() },

@@ -221,6 +221,9 @@ server/            local app server and the shared feed proxy
   earlier builds; Play Store signing is not configured.
 - The reader is local-only by design: no account, sync provider or server. Subscriptions
   and reading state move with OPML or a full backup.
+- Switching the desktop app back to its IndexedDB cache (`rss-reader:store=web`) shows
+  articles from before the SQLite migration; read/star changes made while in web mode are
+  not merged back into SQLite.
 - “Load full content” depends on the page structure and on the proxy being reachable.
 
 ## License

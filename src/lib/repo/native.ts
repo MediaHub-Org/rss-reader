@@ -12,6 +12,8 @@ import type { Article } from '../../types';
 const BATCH = 100;
 /** Backup export page size; full articles without the search index text. */
 const EXPORT_PAGE = 500;
+/** State ids per IPC call; a bulk mark can touch the whole library. */
+const STATE_BATCH = 1000;
 
 /**
  * A feed can carry an unpaired UTF-16 surrogate. The browser keeps it, but the
@@ -115,12 +117,22 @@ export class NativeArticleRepo implements ArticleRepo {
     }
   }
 
-  setRead(ids: string[], read: boolean): Promise<void> {
-    return call('store_set_read', { ids: ids.map(wellFormed), read });
+  async setRead(ids: string[], read: boolean): Promise<void> {
+    for (let index = 0; index < ids.length; index += STATE_BATCH) {
+      await call('store_set_read', {
+        ids: ids.slice(index, index + STATE_BATCH).map(wellFormed),
+        read,
+      });
+    }
   }
 
-  setStarred(ids: string[], starred: boolean): Promise<void> {
-    return call('store_set_starred', { ids: ids.map(wellFormed), starred });
+  async setStarred(ids: string[], starred: boolean): Promise<void> {
+    for (let index = 0; index < ids.length; index += STATE_BATCH) {
+      await call('store_set_starred', {
+        ids: ids.slice(index, index + STATE_BATCH).map(wellFormed),
+        starred,
+      });
+    }
   }
 
   replaceReadIds(ids: Record<string, true>): Promise<void> {

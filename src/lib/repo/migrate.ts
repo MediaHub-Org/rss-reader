@@ -22,7 +22,8 @@ function chunks<T>(list: T[], size: number): T[][] {
  * here, which is what makes the `rss-reader:store=web` rollback safe.
  */
 export async function migrateFromIndexedDb(
-  repo: ArticleRepo
+  repo: ArticleRepo,
+  keepFeedIds?: Set<string>
 ): Promise<'skipped' | 'migrated'> {
   if (await repo.getMeta(MIGRATION_KEY)) return 'skipped';
 
@@ -33,7 +34,10 @@ export async function migrateFromIndexedDb(
   ]);
 
   const feeds = Object.entries(articles).filter(
-    ([, list]) => Array.isArray(list) && list.length > 0
+    ([feedId, list]) =>
+      Array.isArray(list) &&
+      list.length > 0 &&
+      (!keepFeedIds || keepFeedIds.has(feedId))
   );
   const readIds = Object.keys(read).filter((id) => ARTICLE_ID.test(id));
   const starredIds = Object.keys(starred).filter((id) => ARTICLE_ID.test(id));

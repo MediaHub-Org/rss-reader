@@ -285,8 +285,8 @@ export function RulesPanel() {
         <button
           type="button"
           className="button button--ghost"
-          onClick={() => {
-            const changed = store.applyRulesNow();
+          onClick={async () => {
+            const changed = await store.applyRulesNow();
             store.notify(
               changed ? 'success' : 'info',
               changed

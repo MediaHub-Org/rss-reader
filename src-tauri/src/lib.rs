@@ -271,11 +271,25 @@ pub fn run() {
 
         #[cfg(desktop)]
         {
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
-            let db =
-                store::Db::open(&dir.join("rss-reader.sqlite3")).map_err(std::io::Error::other)?;
-            app.manage(db);
+            // A broken database must not prevent the window from opening: the
+            // renderer falls back to the IndexedDB cache when store_init fails.
+            match app.path().app_data_dir() {
+                Ok(dir) => {
+                    if let Err(err) = std::fs::create_dir_all(&dir) {
+                        eprintln!("Could not create the app data folder: {err}");
+                    } else {
+                        match store::Db::open(&dir.join("rss-reader.sqlite3")) {
+                            Ok(db) => {
+                                app.manage(db);
+                            }
+                            Err(err) => {
+                                eprintln!("Could not open the article database: {err}");
+                            }
+                        }
+                    }
+                }
+                Err(err) => eprintln!("Could not resolve the app data folder: {err}"),
+            }
 
             build_tray(app.handle())?;
 

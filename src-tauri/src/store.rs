@@ -160,7 +160,7 @@ impl Db {
     pub fn ids(&self, query: ListQuery) -> Result<Vec<String>, String> {
         let needle = query.query.as_deref().unwrap_or("").trim().to_string();
         let search = query.search.clone().unwrap_or_default();
-        if search.regex {
+        if search.regex && !needle.is_empty() {
             return Ok(self
                 .list_regex(&query, &needle, &search, false)?
                 .items
@@ -1364,6 +1364,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(ids, vec!["f1-old".to_string()]);
+    }
+
+    #[test]
+    fn ids_with_regex_and_no_query_are_not_capped() {
+        let db = mem_db();
+        let items = (0..150)
+            .map(|index| {
+                article(
+                    &format!("f1-{index:03}"),
+                    "f1",
+                    index as i64,
+                    "Title",
+                    "body",
+                )
+            })
+            .collect();
+        db.upsert("f1".into(), items, "replace".into()).unwrap();
+
+        let ids = db
+            .ids(ListQuery {
+                search: Some(SearchOptions {
+                    regex: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids.len(), 150);
     }
 
     #[test]

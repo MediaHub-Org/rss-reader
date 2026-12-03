@@ -52,6 +52,8 @@ export function useVisibleArticles(state: AppState): VisibleArticles {
     ]
   );
   const queryKey = JSON.stringify(query);
+  const stateRevision =
+    state.prefs.articleFilter === 'all' ? 0 : state.stateRevision;
 
   const [native, setNative] = useState<NativePage>({
     items: [],
@@ -62,6 +64,7 @@ export function useVisibleArticles(state: AppState): VisibleArticles {
   });
   const offset = useRef(0);
   const token = useRef(0);
+  const firstLoad = useRef(true);
 
   const load = useCallback(
     async (reset: boolean) => {
@@ -92,12 +95,17 @@ export function useVisibleArticles(state: AppState): VisibleArticles {
         }
       }
     },
-    [queryKey, state.articlesRevision]
+    [queryKey, state.articlesRevision, stateRevision]
   );
 
   useEffect(() => {
-    offset.current = 0;
-    if (backend === 'native') void load(true);
+    const delay = firstLoad.current ? 0 : 150;
+    firstLoad.current = false;
+    const timer = setTimeout(() => {
+      offset.current = 0;
+      if (backend === 'native') void load(true);
+    }, delay);
+    return () => clearTimeout(timer);
   }, [backend, load]);
 
   const loadMore = useCallback(() => {

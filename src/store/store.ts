@@ -57,6 +57,7 @@ function initialState(): AppState {
     articles: {},
     feedCounts: {},
     articlesRevision: 0,
+    stateRevision: 0,
     feedState: {},
     readIds: {},
     starredIds: {},
@@ -143,6 +144,11 @@ export class Store {
     return this.repo?.backend ?? 'web';
   }
 
+  /** The adapter actually in use (web after a failed native start). */
+  currentRepo(): ArticleRepo | null {
+    return this.repo;
+  }
+
   notify(kind: ToastKind, text: string): void {
     const toast: Toast = { id: ++toastSeq, kind, text };
     // Never stack notifications: show only the latest one and auto-close it.
@@ -211,10 +217,27 @@ export class Store {
 
     const repo = await getArticleRepo();
     let activeRepo: ArticleRepo = repo;
+    let readIds: Record<string, true> = {};
+    let starredIds: Record<string, true> = {};
+    let cached: Record<string, Article[]> = {};
+    let feedCounts: Record<string, { total: number; unread: number }> = {};
+
     try {
       await activeRepo.init();
       if (activeRepo.backend === 'native') {
-        await migrateFromIndexedDb(activeRepo);
+        await migrateFromIndexedDb(
+          activeRepo,
+          new Set(feeds.map((feed) => feed.id))
+        );
+      }
+      [readIds, starredIds] = await Promise.all([
+        activeRepo.readIds(),
+        activeRepo.starredIds(),
+      ]);
+      if (activeRepo.backend === 'native') {
+        feedCounts = await activeRepo.counts();
+      } else {
+        cached = await activeRepo.exportAll();
       }
     } catch (err) {
       // Keep the app usable: the previous cache is still in IndexedDB, and the
@@ -228,20 +251,18 @@ export class Store {
       }
       activeRepo = new WebArticleRepo();
       await activeRepo.init();
-      this.repo = activeRepo;
+      [readIds, starredIds] = await Promise.all([
+        activeRepo.readIds(),
+        activeRepo.starredIds(),
+      ]);
+      cached = await activeRepo.exportAll();
+      feedCounts = {};
       this.notify(
         'error',
         t('Could not open the desktop library. Using the previous article cache.')
       );
     }
     this.repo = activeRepo;
-
-    const [readIds, starredIds] = await Promise.all([
-      activeRepo.readIds(),
-      activeRepo.starredIds(),
-    ]);
-    const cached: Record<string, Article[]> =
-      activeRepo.backend === 'native' ? {} : await activeRepo.exportAll();
 
     this.update({ prefs, feeds, folders, readIds, starredIds, rules });
     this.applyPreferences(prefs);
@@ -260,8 +281,6 @@ export class Store {
       void Promise.all(repaired.map(([feedId, list]) => activeRepo.upsert(feedId, list, 'replace')));
     }
 
-    const feedCounts =
-      activeRepo.backend === 'native' ? await activeRepo.counts() : {};
     const feedState: Record<string, FeedState> = {};
     for (const feed of feeds) {
       const count =
@@ -397,6 +416,11 @@ export class Store {
         feed,
       ]);
 
+      if (this.repo?.backend === 'native') {
+        // Make the first page available before bumping the view revision.
+        await this.repo.upsert(feedId, parsed.articles, 'replace');
+      }
+
       this.update({
         feeds: this.state.feeds.map((f) => (f.id === feedId ? feed : f)),
         articles:
@@ -424,7 +448,9 @@ export class Store {
       });
       if (finalUrl !== url) this.trackAlternate(url, finalUrl);
       this.schedulePersist();
-      void this.repo?.upsert(feedId, parsed.articles, 'replace');
+      if (this.repo?.backend !== 'native') {
+        void this.repo?.upsert(feedId, parsed.articles, 'replace');
+      }
       this.scheduleFeedCounts();
       return { ok: true, message: t('Subscribed to “{name}”', { name: feed.title }) };
     } catch (err) {
@@ -508,19 +534,20 @@ export class Store {
 
       const parsed = result.parsed;
       const native = this.repo?.backend === 'native';
+      const candidates = parsed.articles;
       let truncated: Article[] = [];
       let incoming: Article[] = [];
       let added = 0;
 
       if (native) {
         const known = new Set(await this.repo!.ids({ feedIds: [feedId] }));
-        incoming = parsed.articles.filter((article) => !known.has(article.id));
+        incoming = candidates.filter((article) => !known.has(article.id));
         added = incoming.length;
       } else {
         const existing = clampFutureDates(this.state.articles[feedId] ?? [], Date.now());
         const seen = new Set(existing.map((a) => a.id));
         const merged = [...existing];
-        for (const article of parsed.articles) {
+        for (const article of candidates) {
           if (!seen.has(article.id)) {
             seen.add(article.id);
             merged.push(article);
@@ -533,13 +560,18 @@ export class Store {
       }
 
       const applied = applyRulesToArticles(incoming, this.state.rules, this.state.feeds);
+      if (native) {
+        // Write first so the paged view cannot refetch an older snapshot.
+        await this.repo!.upsert(feedId, candidates, 'merge');
+      }
       this.update({
         articles: native
           ? this.state.articles
           : { ...this.state.articles, [feedId]: truncated },
-        articlesRevision: native
-          ? this.state.articlesRevision + 1
-          : this.state.articlesRevision,
+        articlesRevision:
+          native && !options.silent
+            ? this.state.articlesRevision + 1
+            : this.state.articlesRevision,
         readIds: applied.readIds.length
           ? { ...this.state.readIds, ...idMap(applied.readIds) }
           : this.state.readIds,
@@ -573,12 +605,11 @@ export class Store {
         ),
       });
       if (native) {
-        void this.repo!.upsert(feedId, parsed.articles, 'merge');
         this.scheduleFeedCounts();
       } else {
-        void this.repo?.upsert(feedId, truncated, 'replace');
+        await this.repo?.upsert(feedId, truncated, 'replace');
       }
-      void this.pruneFeed(feedId);
+      await this.pruneFeed(feedId);
       this.schedulePersist();
       if (options.notify && added > 0) {
         queueNewArticles({
@@ -642,6 +673,7 @@ export class Store {
       this.state.feedState[feedId] ?? { status: 'idle', articleCount: 0 };
     this.update({
       articles: { ...this.state.articles, [feedId]: next },
+      articlesRevision: this.state.articlesRevision + 1,
       feedState: {
         ...this.state.feedState,
         [feedId]: { ...current, articleCount: next.length },
@@ -721,8 +753,7 @@ export class Store {
       (rule) => ![...toRemove].some((id) => rule.scope === `feed:${id}`)
     );
 
-    const activeFolder = folderNameFromViewId(this.state.ui.activeFeedId);
-    const activeGone =
+    const activeFolder = folderNameFromViewId(this.state.ui.activeFeedId);    const activeGone =
       this.state.ui.activeFeedId !== null &&
       (toRemove.has(this.state.ui.activeFeedId) ||
         (activeFolder !== null &&
@@ -732,6 +763,8 @@ export class Store {
     this.update({
       feeds: remaining,
       articles,
+      articlesRevision: this.state.articlesRevision + 1,
+      stateRevision: this.state.stateRevision + 1,
       feedState,
       readIds: removedRead ? read : this.state.readIds,
       starredIds: removedStarred ? starred : this.state.starredIds,
@@ -1294,7 +1327,7 @@ export class Store {
   mergeReadIds(readIds: Record<string, true>): number {
     const merged = { ...this.state.readIds, ...readIds };
     const count = Object.keys(readIds).length;
-    this.update({ readIds: merged });
+    this.update({ readIds: merged, stateRevision: this.state.stateRevision + 1 });
     void this.repo?.setRead(Object.keys(readIds), true);
     this.mirrorNativeState();
     return count;
@@ -1303,7 +1336,7 @@ export class Store {
   /** Replace the whole read map, used by a full backup restore. */
   replaceReadIds(readIds: Record<string, true>): number {
     const next = { ...readIds };
-    this.update({ readIds: next });
+    this.update({ readIds: next, stateRevision: this.state.stateRevision + 1 });
     void this.repo?.replaceReadIds(next);
     this.mirrorNativeState();
     return Object.keys(next).length;
@@ -1318,7 +1351,7 @@ export class Store {
       if (starred) next[id] = true;
       else delete next[id];
     }
-    this.update({ starredIds: next });
+    this.update({ starredIds: next, stateRevision: this.state.stateRevision + 1 });
     void this.repo?.setStarred(articleIds, starred);
     this.mirrorNativeState();
   }
@@ -1329,7 +1362,7 @@ export class Store {
 
   mergeStarredIds(starredIds: Record<string, true>): number {
     const merged = { ...this.state.starredIds, ...starredIds };
-    this.update({ starredIds: merged });
+    this.update({ starredIds: merged, stateRevision: this.state.stateRevision + 1 });
     void this.repo?.setStarred(Object.keys(starredIds), true);
     this.mirrorNativeState();
     return Object.keys(starredIds).length;
@@ -1337,7 +1370,7 @@ export class Store {
 
   replaceStarredIds(starredIds: Record<string, true>): number {
     const next = { ...starredIds };
-    this.update({ starredIds: next });
+    this.update({ starredIds: next, stateRevision: this.state.stateRevision + 1 });
     void this.repo?.replaceStarredIds(next);
     this.mirrorNativeState();
     return Object.keys(next).length;
@@ -1379,8 +1412,11 @@ export class Store {
    * during refresh; this is the explicit "apply now" path for rules added
    * later. Returns how many article states actually changed.
    */
-  applyRulesNow(): number {
-    const articles = Object.values(this.state.articles).flat();
+  async applyRulesNow(): Promise<number> {
+    const articles =
+      this.repo?.backend === 'native'
+        ? Object.values(await this.repo.exportAll()).flat()
+        : Object.values(this.state.articles).flat();
     const applied = applyRulesToArticles(articles, this.state.rules, this.state.feeds);
     const readIds = { ...this.state.readIds };
     const starredIds = { ...this.state.starredIds };
@@ -1400,7 +1436,7 @@ export class Store {
     }
 
     if (changed) {
-      this.update({ readIds, starredIds });
+      this.update({ readIds, starredIds, stateRevision: this.state.stateRevision + 1 });
       void this.repo?.setRead(applied.readIds, true);
       void this.repo?.setStarred(applied.starredIds, true);
       this.scheduleFeedCounts();
@@ -1484,16 +1520,18 @@ export class Store {
     this.scheduleFeedCounts();
   }
 
-  setRead(articleIds: string[], read: boolean): void {
-    if (!articleIds.length) return;
+  async setRead(ids: string[], read: boolean): Promise<void> {
+    if (!ids.length) return;
     const next = { ...this.state.readIds };
-    for (const id of articleIds) {
+    for (const id of ids) {
       if (read) next[id] = true;
       else delete next[id];
     }
-    this.update({ readIds: next });
-    void this.repo?.setRead(articleIds, read);
-    this.scheduleFeedCounts();
+    this.update({ readIds: next, stateRevision: this.state.stateRevision + 1 });
+    const repo = this.repo;
+    if (repo) {
+      void repo.setRead(ids, read).then(() => this.scheduleFeedCounts());
+    }
     this.mirrorNativeState();
   }
 

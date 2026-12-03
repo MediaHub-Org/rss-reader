@@ -2,7 +2,6 @@ import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
 import { usePopover } from '../hooks/usePopover';
 import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
-import { getArticleRepo } from '../lib/repo';
 import { viewQuery } from '../lib/viewQuery';
 import { countLabel } from '../lib/format';
 import { Icon } from './Icon';
@@ -23,9 +22,10 @@ export function MarkReadMenu() {
 
   const mark = async (days: number) => {
     const before = days > 0 ? Date.now() - days * 86_400_000 : undefined;
-    const repo = await getArticleRepo();
+    const repr = store.currentRepo();
+    if (!repr) return;
     const ids = (
-      await repo.ids(viewQuery(state, { filter: 'unread', before }))
+      await repr.ids(viewQuery(state, { filter: 'unread', before }))
     ).filter((id) => !state.readIds[id]);
     if (!ids.length) {
       store.notify('info', 'Nothing to mark as read');
