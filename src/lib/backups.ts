@@ -1,15 +1,15 @@
 /**
  * Desktop automatic backups.
  *
- * The renderer serializes the same full backup used by Export, then Rust stores
- * it under the app data directory and keeps the newest seven files. The web
- * build reports no backups; manual Export remains available there.
+ * The renderer sends only feeds, folders, rules and preferences. Rust reads
+ * articles and read/starred state from one SQLite transaction and writes the
+ * gzip snapshot itself, so a long backup neither blocks refreshes nor depends
+ * on a consistent page-by-page export.
  */
 import { invokeDesktop, isDesktopApp } from './desktop';
-import { exportFullBackup } from './portability';
-import { loadAllArticles } from './storage';
+import { backupMetadata } from './portability';
 import { store } from '../store/store';
-import type { Article } from '../types';
+import type { SaveOutcome } from './desktop';
 
 export interface AutoBackupInfo {
   name: string;
@@ -27,29 +27,9 @@ export const AUTO_BACKUP_CHECK_MS = 6 * 60 * 60 * 1000;
 
 let running = false;
 
-/**
- * IndexedDB is written asynchronously after a fetch; if a snapshot runs in the
- * gap, merge the in-memory articles in so the file is never missing what is
- * already on screen.
- */
-async function collectArticles(): Promise<Record<string, Article[]>> {
-  if (store.getBackend() === 'native') {
-    return store.exportAllArticles();
-  }
-  const cached = await loadAllArticles();
+function currentMetadata() {
   const state = store.getSnapshot();
-  for (const [feedId, list] of Object.entries(state.articles)) {
-    if (!list.length) continue;
-    const existing = cached[feedId] ?? [];
-    const known = new Set(existing.map((article) => article.id));
-    const missing = list.filter((article) => !known.has(article.id));
-    if (missing.length) {
-      cached[feedId] = [...existing, ...missing].sort(
-        (a, b) => b.publishedAt - a.publishedAt
-      );
-    }
-  }
-  return cached;
+  return backupMetadata(state.feeds, state.folders, state.prefs, state.rules);
 }
 
 export function autoBackupsAvailable(): boolean {
@@ -65,18 +45,22 @@ export async function createAutoBackup(): Promise<AutoBackupInfo> {
   if (!isDesktopApp()) {
     throw new Error('Automatic backups are only available in the desktop app.');
   }
-  const state = store.getSnapshot();
-  const articles = await collectArticles();
-  const contents = exportFullBackup(
-    state.feeds,
-    state.readIds,
-    state.folders,
-    state.prefs,
-    articles,
-    state.starredIds,
-    state.rules
-  );
-  return invokeDesktop<AutoBackupInfo>('create_auto_backup', { contents });
+  return invokeDesktop<AutoBackupInfo>('store_create_auto_backup', {
+    meta: currentMetadata(),
+  });
+}
+
+/** Manual full backup: Rust writes the ZIP straight to the chosen file. */
+export async function exportFullBackupFile(): Promise<SaveOutcome> {
+  try {
+    const saved = await invokeDesktop<boolean>('store_export_full_backup', {
+      meta: currentMetadata(),
+    });
+    return saved ? 'saved' : 'cancelled';
+  } catch (err) {
+    console.error('Could not save the full backup', err);
+    return 'error';
+  }
 }
 
 export async function readAutoBackup(name: string): Promise<string> {

@@ -13,6 +13,8 @@ import {
 } from '../lib/portability';
 import { applyImport } from '../lib/applyImport';
 import { createBackupArchive, looksLikeZip, readBackupArchive } from '../lib/backupArchive';
+import { exportFullBackupFile } from '../lib/backups';
+import { isDesktopApp } from '../lib/desktop';
 import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
 import { Dialog } from './Dialog';
@@ -129,21 +131,25 @@ export function DataDialog({ open, initialTab = 'import', onClose }: DataDialogP
         );
       } else {
         store.notify('info', t('Preparing full backup…'));
-        const articles = await store.exportAllArticles();
-        const json = exportFullBackup(
-          state.feeds,
-          state.readIds,
-          state.folders,
-          state.prefs,
-          articles,
-          state.starredIds,
-          state.rules
-        );
-        outcome = await downloadBinaryFile(
-          'rss-reader-backup.zip',
-          createBackupArchive(json),
-          'application/zip'
-        );
+        if (isDesktopApp()) {
+          outcome = await exportFullBackupFile();
+        } else {
+          const articles = await store.exportAllArticles();
+          const json = exportFullBackup(
+            state.feeds,
+            state.readIds,
+            state.folders,
+            state.prefs,
+            articles,
+            state.starredIds,
+            state.rules
+          );
+          outcome = await downloadBinaryFile(
+            'rss-reader-backup.zip',
+            createBackupArchive(json),
+            'application/zip'
+          );
+        }
       }
       if (outcome === 'cancelled') {
         store.notify('info', t('Export cancelled'));

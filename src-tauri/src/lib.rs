@@ -221,7 +221,6 @@ pub fn run() {
         update_tray_unread,
         complete_startup,
         backups::list_auto_backups,
-        backups::create_auto_backup,
         backups::read_auto_backup,
         backups::delete_auto_backup,
         store::store_init,
@@ -238,6 +237,8 @@ pub fn run() {
         store::store_prune,
         store::store_export_all,
         store::store_import_all,
+        store::store_export_full_backup,
+        store::store_create_auto_backup,
         store::store_clear,
         store::store_read_ids,
         store::store_starred_ids,
@@ -258,7 +259,6 @@ pub fn run() {
         update_tray_unread,
         complete_startup,
         backups::list_auto_backups,
-        backups::create_auto_backup,
         backups::read_auto_backup,
         backups::delete_auto_backup
     ]);

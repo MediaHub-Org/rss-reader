@@ -7,17 +7,34 @@
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
+#[cfg(desktop)]
+use crate::store::Db;
+
 const PREFIX: &str = "rss-reader-backup-";
 const LEGACY_SUFFIX: &str = ".json";
 const SUFFIX: &str = ".json.gz";
 const MAX_BACKUPS: usize = 7;
+
+const README: &str = "RSS Reader backup\n\nrss-reader-backup.json contains subscriptions, groups, read/starred state,\nrules, preferences and cached articles. Import the ZIP from RSS Reader;\nthere is no need to extract it manually.\n";
+
+/// The small, renderer-owned half of a backup. Articles and read/starred state
+/// come from SQLite inside one read transaction, so the file is a consistent
+/// snapshot even while a refresh is running.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupMeta {
+    pub feeds: serde_json::Value,
+    pub folders: serde_json::Value,
+    pub rules: serde_json::Value,
+    pub preferences: serde_json::Value,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,7 +111,10 @@ fn prune(dir: &Path) {
     }
 }
 
-fn write_to(dir: &Path, contents: &str) -> Result<AutoBackupInfo, String> {
+fn write_to<F>(dir: &Path, fill: F) -> Result<AutoBackupInfo, String>
+where
+    F: FnOnce(&mut GzEncoder<fs::File>) -> Result<(), String>,
+{
     fs::create_dir_all(dir).map_err(|err| err.to_string())?;
 
     let mut stamp = now_ms();
@@ -108,9 +128,11 @@ fn write_to(dir: &Path, contents: &str) -> Result<AutoBackupInfo, String> {
     let temp_path = dir.join(format!("{name}.tmp"));
     let file = fs::File::create(&temp_path).map_err(|err| err.to_string())?;
     let mut encoder = GzEncoder::new(file, Compression::default());
-    encoder
-        .write_all(contents.as_bytes())
-        .map_err(|err| err.to_string())?;
+    if let Err(err) = fill(&mut encoder) {
+        drop(encoder);
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
     encoder.finish().map_err(|err| err.to_string())?;
     fs::rename(&temp_path, &final_path).map_err(|err| {
         let _ = fs::remove_file(&temp_path);
@@ -180,18 +202,88 @@ pub async fn list_auto_backups(app: AppHandle) -> Result<AutoBackupList, String>
     Ok(AutoBackupList { directory, items })
 }
 
-#[tauri::command]
-pub async fn create_auto_backup(
-    app: AppHandle,
-    contents: String,
+/// Create one gzip snapshot from a consistent SQLite read transaction.
+///
+/// Only metadata crosses IPC; the renderer never has to serialize the article
+/// cache. The snapshot uses its own read-only connection, so a long backup
+/// does not block refreshes or read/star writes.
+#[cfg(desktop)]
+pub async fn create_auto_backup_from_store(
+    app: &AppHandle,
+    db: Db,
+    meta: BackupMeta,
 ) -> Result<AutoBackupInfo, String> {
-    if contents.trim().is_empty() {
-        return Err("The backup is empty.".into());
-    }
-    let dir = backup_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || write_to(&dir, &contents))
+    let dir = backup_dir(app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        write_to(&dir, |encoder| db.write_backup_json(&meta, encoder))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// Write the manual backup ZIP straight to the file chosen in the save dialog.
+#[cfg(desktop)]
+pub async fn export_full_backup(db: Db, meta: BackupMeta) -> Result<bool, String> {
+    let Some(handle) = rfd::AsyncFileDialog::new()
+        .set_file_name("rss-reader-backup.zip")
+        .add_filter("ZIP", &["zip"])
+        .save_file()
         .await
-        .map_err(|err| err.to_string())?
+    else {
+        return Ok(false);
+    };
+    let path = handle.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || write_zip(&path, &db, &meta))
+        .await
+        .map_err(|err| err.to_string())??;
+    Ok(true)
+}
+
+#[cfg(desktop)]
+fn write_zip(path: &Path, db: &Db, meta: &BackupMeta) -> Result<(), String> {
+    let temp_path = path.with_extension("zip.tmp");
+    let outcome = (|| -> Result<(), String> {
+        let file = fs::File::create(&temp_path).map_err(|err| err.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+
+        zip.start_file("rss-reader-backup.json", options)
+            .map_err(|err| err.to_string())?;
+        db.write_backup_json(meta, &mut zip)?;
+
+        zip.start_file("manifest.json", options)
+            .map_err(|err| err.to_string())?;
+        let manifest = serde_json::json!({
+            "format": "rss-reader-backup",
+            "version": 1,
+            "createdAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        });
+        serde_json::to_writer(&mut zip, &manifest).map_err(|err| err.to_string())?;
+
+        zip.start_file("README.txt", options)
+            .map_err(|err| err.to_string())?;
+        zip.write_all(README.as_bytes())
+            .map_err(|err| err.to_string())?;
+
+        let file = zip.finish().map_err(|err| err.to_string())?;
+        file.sync_all().map_err(|err| err.to_string())?;
+        Ok(())
+    })();
+
+    if outcome.is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return outcome;
+    }
+    // Windows refuses to rename over an existing file. The save dialog has
+    // already asked the user to confirm replacing it.
+    if path.exists() {
+        fs::remove_file(path).map_err(|err| err.to_string())?;
+    }
+    fs::rename(&temp_path, path).map_err(|err| {
+        let _ = fs::remove_file(&temp_path);
+        err.to_string()
+    })
 }
 
 #[tauri::command]
@@ -237,9 +329,19 @@ mod tests {
     #[test]
     fn writes_and_lists_newest_first() {
         let dir = temp_dir("write");
-        let first = write_to(&dir, r#"{"version":2}"#).unwrap();
+        let first = write_to(&dir, |writer| {
+            writer
+                .write_all(br#"{"version":2}"#)
+                .map_err(|err| err.to_string())
+        })
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
-        let second = write_to(&dir, r#"{"version":2}"#).unwrap();
+        let second = write_to(&dir, |writer| {
+            writer
+                .write_all(br#"{"version":2}"#)
+                .map_err(|err| err.to_string())
+        })
+        .unwrap();
 
         let items = list_in(&dir);
         assert_eq!(items.len(), 2);
@@ -253,7 +355,12 @@ mod tests {
     fn writes_compressed_snapshots_that_round_trip() {
         let dir = temp_dir("gzip");
         let contents = r#"{"version":2,"feeds":[{"title":"A"}]}"#;
-        let info = write_to(&dir, contents).unwrap();
+        let info = write_to(&dir, |writer| {
+            writer
+                .write_all(contents.as_bytes())
+                .map_err(|err| err.to_string())
+        })
+        .unwrap();
         assert!(info.name.ends_with(SUFFIX));
         let bytes = fs::read(dir.join(&info.name)).unwrap();
         // Gzip magic header, and smaller than the source for repetitive JSON.
@@ -284,6 +391,63 @@ mod tests {
         let items = list_in(&dir);
         assert_eq!(items.len(), MAX_BACKUPS);
         assert!(items.iter().all(|item| item.created_at >= 1_005));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn writes_a_zip_with_the_json_and_manifest() {
+        use crate::store::{Article, Db};
+
+        let dir = temp_dir("zip");
+        let path = dir.join("backup.zip");
+        let db = Db::in_memory().unwrap();
+        db.upsert(
+            "f1".into(),
+            vec![Article {
+                id: "f1-a".into(),
+                feed_id: "f1".into(),
+                title: "First".into(),
+                summary: String::new(),
+                content_html: "<p>body</p>".into(),
+                published_at: 1,
+                ..Default::default()
+            }],
+            "replace".into(),
+        )
+        .unwrap();
+        db.set_read(vec!["f1-a".into()], true).unwrap();
+
+        let meta = BackupMeta {
+            feeds: serde_json::json!([]),
+            folders: serde_json::json!([]),
+            rules: serde_json::json!([]),
+            preferences: serde_json::json!({}),
+        };
+        write_zip(&path, &db, &meta).unwrap();
+
+        let file = fs::File::open(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut json = String::new();
+        archive
+            .by_name("rss-reader-backup.json")
+            .unwrap()
+            .read_to_string(&mut json)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["articles"]["f1"][0]["id"], "f1-a");
+        assert_eq!(parsed["readIds"], serde_json::json!(["f1-a"]));
+
+        let mut manifest = String::new();
+        archive
+            .by_name("manifest.json")
+            .unwrap()
+            .read_to_string(&mut manifest)
+            .unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(manifest["format"], "rss-reader-backup");
+        assert!(archive.by_name("README.txt").is_ok());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

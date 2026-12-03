@@ -4,14 +4,17 @@
 //! query never blocks the UI thread. SQL is always parameterised; the only
 //! dynamic SQL fragments are internal constants or generated `?` placeholders.
 
+use crate::backups::BackupMeta;
 use crate::db;
 use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 use tauri::State;
 
 const MAX_LIMIT: i64 = 500;
@@ -123,12 +126,16 @@ pub struct StoreStats {
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    /// Kept so a backup can stream from its own read-only connection: a long
+    /// snapshot must not hold the write lock and freeze the UI.
+    path: Option<PathBuf>,
 }
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self, String> {
         Ok(Self {
             conn: Arc::new(Mutex::new(db::open(path)?)),
+            path: Some(path.to_path_buf()),
         })
     }
 
@@ -136,6 +143,7 @@ impl Db {
     pub fn in_memory() -> Result<Self, String> {
         Ok(Self {
             conn: Arc::new(Mutex::new(db::open_in_memory()?)),
+            path: None,
         })
     }
 
@@ -380,6 +388,36 @@ impl Db {
         Ok(())
     }
 
+    /// Stream the full v2 backup JSON from one SQLite read transaction.
+    ///
+    /// The renderer sends only feeds, folders, rules and preferences: article
+    /// content, read state and starred state all come from the snapshot, so a
+    /// concurrent refresh cannot make the file skip or duplicate rows.
+    pub fn write_backup_json<W: Write>(
+        &self,
+        meta: &BackupMeta,
+        out: &mut W,
+    ) -> Result<(), String> {
+        match &self.path {
+            Some(path) => {
+                let conn = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+                .map_err(|err| err.to_string())?;
+                conn.busy_timeout(Duration::from_secs(5))
+                    .map_err(|err| err.to_string())?;
+                write_backup_json_on(&conn, meta, out)
+            }
+            // Unit tests use an in-memory database, which has no second
+            // connection to open; the main lock is fine there.
+            None => {
+                let conn = self.lock()?;
+                write_backup_json_on(&conn, meta, out)
+            }
+        }
+    }
+
     pub fn clear(&self, keep_state: bool) -> Result<(), String> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(|err| err.to_string())?;
@@ -599,6 +637,85 @@ impl Db {
         rows.collect::<rusqlite::Result<Vec<String>>>()
             .map_err(|err| err.to_string())
     }
+}
+
+/// Serialize the v2 backup from one consistent read snapshot.
+///
+/// Shared by the manual ZIP export and the automatic gzip snapshots so both
+/// use the same format and the same transaction boundaries.
+fn write_backup_json_on<W: Write>(
+    conn: &Connection,
+    meta: &BackupMeta,
+    out: &mut W,
+) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| err.to_string())?;
+    let exported_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let state_ids = |column: &str| -> Result<Vec<String>, String> {
+        let sql = format!("SELECT id FROM article_state WHERE {column} = 1 ORDER BY id");
+        let mut stmt = tx.prepare(&sql).map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|err| err.to_string())
+    };
+    let read_ids = state_ids("read")?;
+    let starred_ids = state_ids("starred")?;
+
+    let write = |result: std::io::Result<()>| result.map_err(|err| err.to_string());
+
+    write(write!(
+        out,
+        "{{\"app\":\"rss-reader\",\"version\":2,\"exportedAt\":"
+    ))?;
+    serde_json::to_writer(&mut *out, &exported_at).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"feeds\":"))?;
+    serde_json::to_writer(&mut *out, &meta.feeds).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"folders\":"))?;
+    serde_json::to_writer(&mut *out, &meta.folders).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"readIds\":"))?;
+    serde_json::to_writer(&mut *out, &read_ids).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"starredIds\":"))?;
+    serde_json::to_writer(&mut *out, &starred_ids).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"rules\":"))?;
+    serde_json::to_writer(&mut *out, &meta.rules).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"preferences\":"))?;
+    serde_json::to_writer(&mut *out, &meta.preferences).map_err(|err| err.to_string())?;
+    write(write!(out, ",\"articles\":{{"))?;
+
+    let sql =
+        format!("SELECT {FULL_COLUMNS} FROM articles a ORDER BY a.feed_id, a.published_at DESC");
+    let mut stmt = tx.prepare(&sql).map_err(|err| err.to_string())?;
+    let rows = stmt
+        .query_map([], row_to_article_full)
+        .map_err(|err| err.to_string())?;
+    let mut current: Option<String> = None;
+    for row in rows {
+        let article = row.map_err(|err| err.to_string())?;
+        let feed_id = article.feed_id.clone();
+        if current.as_deref() == Some(feed_id.as_str()) {
+            write(write!(out, ","))?;
+        } else {
+            if current.is_some() {
+                write(write!(out, "]"))?;
+            }
+            if current.replace(feed_id.clone()).is_some() {
+                write(write!(out, ","))?;
+            }
+            serde_json::to_writer(&mut *out, &feed_id).map_err(|err| err.to_string())?;
+            write(write!(out, ":["))?;
+        }
+        serde_json::to_writer(&mut *out, &article).map_err(|err| err.to_string())?;
+    }
+    if current.is_some() {
+        write(write!(out, "]"))?;
+    }
+    write(write!(out, "}}}}"))?;
+    drop(stmt);
+    tx.commit().map_err(|err| err.to_string())
 }
 
 fn checked_limit(limit: Option<i64>) -> Result<i64, String> {
@@ -952,6 +1069,27 @@ pub async fn store_import_all(
         .map_err(|err| err.to_string())?
 }
 
+/// Stream a full backup ZIP from SQLite to the file chosen by the user.
+#[tauri::command]
+pub async fn store_export_full_backup(
+    db: State<'_, Db>,
+    meta: crate::backups::BackupMeta,
+) -> Result<bool, String> {
+    let db = db.inner().clone();
+    crate::backups::export_full_backup(db, meta).await
+}
+
+/// Create the automatic gzip snapshot without sending articles over IPC.
+#[tauri::command]
+pub async fn store_create_auto_backup(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    meta: crate::backups::BackupMeta,
+) -> Result<crate::backups::AutoBackupInfo, String> {
+    let db = db.inner().clone();
+    crate::backups::create_auto_backup_from_store(&app, db, meta).await
+}
+
 #[tauri::command]
 pub async fn store_clear(db: State<'_, Db>, keep_state: bool) -> Result<(), String> {
     let db = db.inner().clone();
@@ -1044,6 +1182,52 @@ mod tests {
         let page = list(&db, ListQuery::default());
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].title, "New");
+    }
+
+    #[test]
+    fn backup_json_streams_articles_and_state_from_one_snapshot() {
+        let db = mem_db();
+        db.upsert(
+            "f1".into(),
+            vec![
+                article("f1-a", "f1", 2, "First", "body"),
+                article("f1-b", "f1", 1, "Second", "body"),
+            ],
+            "replace".into(),
+        )
+        .unwrap();
+        db.upsert(
+            "f2".into(),
+            vec![article("f2-a", "f2", 1, "Third", "body")],
+            "replace".into(),
+        )
+        .unwrap();
+        db.set_read(vec!["f1-a".into()], true).unwrap();
+        db.set_starred(vec!["f2-a".into()], true).unwrap();
+
+        let meta = crate::backups::BackupMeta {
+            feeds: serde_json::json!([
+                { "id": "f1", "url": "https://example.com/feed", "title": "One" }
+            ]),
+            folders: serde_json::json!(["News"]),
+            rules: serde_json::json!([]),
+            preferences: serde_json::json!({ "theme": "dark" }),
+        };
+        let mut out = Vec::new();
+        db.write_backup_json(&meta, &mut out).unwrap();
+
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["app"], "rss-reader");
+        assert_eq!(json["version"], 2);
+        assert_eq!(json["feeds"][0]["id"], "f1");
+        assert_eq!(json["folders"][0], "News");
+        assert_eq!(json["rules"], serde_json::json!([]));
+        assert_eq!(json["preferences"]["theme"], "dark");
+        assert_eq!(json["readIds"], serde_json::json!(["f1-a"]));
+        assert_eq!(json["starredIds"], serde_json::json!(["f2-a"]));
+        assert_eq!(json["articles"]["f1"].as_array().unwrap().len(), 2);
+        assert_eq!(json["articles"]["f2"][0]["title"], "Third");
+        assert!(json["exportedAt"].as_str().unwrap().contains('T'));
     }
 
     #[test]

@@ -239,7 +239,7 @@
 
 **Measured (release binary):** 47,234 articles / 346 feeds / 20,000 read; first page **2.2 s**; 100-article page **25 ms**; FTS query **7.7 ms**; Rust process **~30 MB**; SQLite **647 MB**; top bar 46,198 after duplicate collapsing; 30 rows initially with “Load more (70 remaining)”.
 
-**Known follow-ups:** retention can re-add pruned older items on the next refresh (opt-in `keepLimit` only); backup export is not snapshot-consistent under a concurrent refresh; switching back to `rss-reader:store=web` is one-way (documented in README); the e2e script is still one file; SQLite grows to 647 MB on this library and has no compaction step.
+**Known follow-ups:** retention can re-add pruned older items on the next refresh (opt-in `keepLimit` only); switching back to `rss-reader:store=web` is one-way (documented in README); the e2e script is still one file; SQLite grows to 647 MB on this library and has no compaction step. Backup consistency is fixed in the post-release section below.
 
 **Files:**
 - Modify: `src/lib/portability/backup.ts` — use `repo.exportAll()`/`importAll()`; keep the 5 000/feed cap; keep the v2 format and the YouTube-key exclusion
@@ -258,6 +258,18 @@
 - [x] **Step 4: Full verification** — `npm run check` (187 tests, 36 Rust), `npm run build`, e2e 180/180, PWA 18/18, Android APK built (`app-universal-release.apk`), desktop CDP checks pass. The e2e split is the only verification item not done.
 - [ ] **Step 5: Soak** one release with `rss-reader:store=web` available as the rollback. Only after no migration reports, add the IndexedDB deletion in a follow-up.
 - [x] **Step 6: Release** — **published `0.15.0`**: four version files plus lock, NSIS installer `RSS Reader_0.15.0_x64-setup.exe` (2.90 MiB), macOS dmg, Linux AppImage, Android APK and `SHA256SUMS.txt`; CI run `47002388421` completed successfully. Release: https://github.com/MediaHub-Org/rss-reader/releases/tag/v0.15.0
+
+### Post-release hardening (ordered by data risk)
+
+- [x] **1. Snapshot-consistent backup written by Rust.** Manual export and daily snapshots now send only feeds, folders, rules and preferences over IPC; `store::write_backup_json` streams articles and read/starred state from one read transaction on a dedicated read-only connection, so refreshes neither skip rows nor freeze the UI. Verified on the real library: 47,515 articles, 64 MB gzip, valid ZIP with JSON/manifest/README, 20k read ids. `zip` crate added for the manual archive.
+- [ ] **2. Retention cut.** `keepLimit` pruning can re-add pruned articles on the next refresh and count them as new. Persist a `prunedBefore` timestamp per feed.
+- [ ] **3. Atomic restore.** `restoreArticles({ replace: true })` clears before writing; a failure leaves an empty cache. Write into a temporary table/transaction.
+- [ ] **4. Storage maintenance.** Add "Compact database" (`VACUUM`/`PRAGMA optimize`, WAL checkpoint) for the 647 MB local file.
+- [ ] **5. Cheaper refresh.** Return insert/prune counts from `store_upsert`/`store_prune` instead of re-querying ids.
+- [ ] **6. Paged-view polish.** Keep the loaded window on read; avoid fetching all ids at startup; remove the 0-count flash.
+- [ ] **7. Search parity.** Normalise accents/Unicode for the non-FTS path.
+- [ ] **8. Bulk-action progress.** Show “marking X of Y” while chunked writes run.
+- [ ] **9. Desktop e2e.** `tauri-driver` against a temporary database.
 
 ## Rollout
 

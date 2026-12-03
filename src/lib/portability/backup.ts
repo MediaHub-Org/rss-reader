@@ -23,29 +23,27 @@ import {
 
 const BACKUP_ARTICLE_LIMIT = 5_000;
 
+export interface BackupMetadata {
+  feeds: ExportFeed[];
+  folders: string[];
+  rules: ArticleRule[];
+  preferences: Partial<Preferences>;
+}
+
 /**
- * Everything needed to rebuild the reader on another device or origin:
- * subscriptions, folders, read state, preferences and the cached articles.
- * OPML cannot carry the last three, and the v1 JSON backup omits the cache.
- *
- * The YouTube API key is deliberately not included — a backup file is easy to
- * share by accident, and the key can be re-entered in Settings.
+ * The renderer-owned half of a full backup. Article content and read/starred
+ * state are deliberately excluded: the desktop store adds them from one SQLite
+ * snapshot so the file stays consistent while feeds refresh.
  */
-export function exportFullBackup(
+export function backupMetadata(
   feeds: Feed[],
-  readIds: Record<string, true>,
   folders: string[],
   prefs: Preferences,
-  articles: Record<string, Article[]>,
-  starredIds: Record<string, true> = {},
   rules: ArticleRule[] = []
-): string {
+): BackupMetadata {
   const { youtubeApiKey: _omitted, prefsVersion: _version, ...portablePrefs } = prefs;
 
-  return JSON.stringify({
-    app: 'rss-reader',
-    version: 2,
-    exportedAt: new Date().toISOString(),
+  return {
     feeds: feeds.map((f) => ({
       id: f.id,
       url: f.url,
@@ -58,10 +56,35 @@ export function exportFullBackup(
       keepLimit: f.keepLimit,
     })),
     folders: collectFolderNames(feeds, folders),
-    readIds: Object.keys(readIds),
-    starredIds: Object.keys(starredIds),
     rules,
     preferences: portablePrefs,
+  };
+}
+
+/**
+ * Everything needed to rebuild the reader on another device or origin:
+ * subscriptions, folders, read state, preferences and the cached articles.
+ * OPML cannot carry the last three, and the v1 JSON backup omits the cache.
+ *
+ * The YouTube API key is deliberately not included - a backup file is easy to
+ * share by accident, and the key can be re-entered in Settings.
+ */
+export function exportFullBackup(
+  feeds: Feed[],
+  readIds: Record<string, true>,
+  folders: string[],
+  prefs: Preferences,
+  articles: Record<string, Article[]>,
+  starredIds: Record<string, true> = {},
+  rules: ArticleRule[] = []
+): string {
+  return JSON.stringify({
+    app: 'rss-reader',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    ...backupMetadata(feeds, folders, prefs, rules),
+    readIds: Object.keys(readIds),
+    starredIds: Object.keys(starredIds),
     articles,
   });
 }

@@ -12,7 +12,7 @@ import { ImportError, type ImportResult } from './types';
 
 export * from './types';
 export { exportOpml } from './opml';
-export { exportFullBackup } from './backup';
+export { backupMetadata, exportFullBackup } from './backup';
 export { downloadBinaryFile, downloadFile } from './download';
 export type { SaveOutcome } from '../desktop';
 
