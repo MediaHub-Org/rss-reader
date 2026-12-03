@@ -388,7 +388,10 @@ impl<'de, 'a> Visitor<'de> for FeedArticlesVisitor<'a> {
         A: SeqAccess<'de>,
     {
         let mut batch: Vec<Article> = Vec::with_capacity(256);
-        while let Some(article) = seq.next_element::<Article>()? {
+        while let Some(mut article) = seq.next_element::<Article>()? {
+            // The map key is authoritative; never let a crafted article move
+            // itself into another feed.
+            article.feed_id = self.feed_id.clone();
             batch.push(article);
             if batch.len() >= 256 {
                 self.db
@@ -661,7 +664,7 @@ mod tests {
             "preferences": {"theme": "dark"},
             "articles": {
                 "f1": [
-                    {"id": "f1-a", "feedId": "f1", "title": "A", "summary": "",
+                    {"id": "f1-a", "feedId": "other", "title": "A", "summary": "",
                      "contentHtml": "<p>x</p>", "publishedAt": 1}
                 ]
             }
@@ -675,7 +678,9 @@ mod tests {
         assert!(parsed.get("articles").is_none());
 
         assert_eq!(db.restore_commit().unwrap(), 1);
-        assert_eq!(db.get("f1-a".into()).unwrap().unwrap().title, "A");
+        let article = db.get("f1-a".into()).unwrap().unwrap();
+        assert_eq!(article.title, "A");
+        assert_eq!(article.feed_id, "f1");
     }
 
     #[cfg(desktop)]
