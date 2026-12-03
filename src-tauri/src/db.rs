@@ -126,6 +126,14 @@ pub fn fold_accent(value: &str) -> String {
 }
 
 fn fold(value: &str, lower: bool) -> String {
+    // Most titles and summaries are ASCII; skip the normalisation pass there.
+    if value.is_ascii() {
+        return if lower {
+            value.to_ascii_lowercase()
+        } else {
+            value.to_string()
+        };
+    }
     let stripped: String = value
         .nfd()
         .filter(|character| !is_combining_mark(*character))

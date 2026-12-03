@@ -923,11 +923,12 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
                 "a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')"
             };
             if search.case_sensitive {
-                clauses.push(format!("instr(fold_accent({text}), fold_accent(?)) > 0"));
+                clauses.push(format!("instr(fold_accent({text}), ?) > 0"));
+                params.push(Value::Text(db::fold_accent(needle)));
             } else {
-                clauses.push(format!("instr(fold_lower({text}), fold_lower(?)) > 0"));
+                clauses.push(format!("instr(fold_lower({text}), ?) > 0"));
+                params.push(Value::Text(db::fold_lower(needle)));
             }
-            params.push(Value::Text(needle.to_string()));
         } else if search.full_text {
             clauses.push(
                 "a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)".into(),
@@ -935,10 +936,10 @@ fn build_where(query: &ListQuery) -> Result<(String, Vec<Value>), String> {
             params.push(Value::Text(quote_fts(needle)));
         } else {
             clauses.push(
-                "instr(fold_lower(a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')), fold_lower(?)) > 0"
+                "instr(fold_lower(a.title || char(10) || a.summary || char(10) || COALESCE(a.author, '')), ?) > 0"
                     .into(),
             );
-            params.push(Value::Text(needle.to_string()));
+            params.push(Value::Text(db::fold_lower(needle)));
         }
     }
 

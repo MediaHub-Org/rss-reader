@@ -175,8 +175,10 @@ try {
   check('Backup rotation kept one snapshot', files.length === 1);
 } finally {
   child.kill();
-  await sleep(1000);
-  await rm(root, { recursive: true, force: true });
+  await sleep(1500);
+  await rm(root, { recursive: true, force: true }).catch((error) => {
+    console.warn(`Could not remove the temporary profile: ${error.message}`);
+  });
 }
 
 const failed = results.filter((entry) => !entry.ok);
