@@ -262,14 +262,16 @@
 ### Post-release hardening (ordered by data risk)
 
 - [x] **1. Snapshot-consistent backup written by Rust.** Manual export and daily snapshots now send only feeds, folders, rules and preferences over IPC; `store::write_backup_json` streams articles and read/starred state from one read transaction on a dedicated read-only connection, so refreshes neither skip rows nor freeze the UI. Verified on the real library: 47,515 articles, 64 MB gzip, valid ZIP with JSON/manifest/README, 20k read ids. `zip` crate added for the manual archive.
-- [ ] **2. Retention cut.** `keepLimit` pruning can re-add pruned articles on the next refresh and count them as new. Persist a `prunedBefore` timestamp per feed.
-- [ ] **3. Atomic restore.** `restoreArticles({ replace: true })` clears before writing; a failure leaves an empty cache. Write into a temporary table/transaction.
-- [ ] **4. Storage maintenance.** Add "Compact database" (`VACUUM`/`PRAGMA optimize`, WAL checkpoint) for the 647 MB local file.
-- [ ] **5. Cheaper refresh.** Return insert/prune counts from `store_upsert`/`store_prune` instead of re-querying ids.
+- [x] **2. Retention cut.** `store_prune` now returns `{removed, prunedBefore}`; the feed stores the highest removed timestamp and refresh drops candidates at or below it. Changing `keepLimit` clears the cut so raising the limit can fetch history again. Rust test plus `retention.test.ts`.
+- [x] **3. Atomic restore.** Native restore stages every feed in a temp table and swaps it in one transaction; abort keeps the old cache. The web backend writes first and removes absent feeds afterwards, never clearing first.
+- [x] **4. Storage maintenance.** Settings → Data → “Compact database” runs `wal_checkpoint(TRUNCATE)`, `VACUUM` and `PRAGMA optimize`, then reports the new size. Verified on a temp file DB.
+- [x] **5. Cheaper refresh.** `store_existing_ids` checks only the articles a feed just offered instead of listing the whole feed.
 - [ ] **6. Paged-view polish.** Keep the loaded window on read; avoid fetching all ids at startup; remove the 0-count flash.
 - [ ] **7. Search parity.** Normalise accents/Unicode for the non-FTS path.
 - [ ] **8. Bulk-action progress.** Show “marking X of Y” while chunked writes run.
 - [ ] **9. Desktop e2e.** `tauri-driver` against a temporary database.
+
+**Release candidate (2026-12-03):** version bumped to **0.15.1** in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `Cargo.lock`. Checks: 189 TS tests, 43 Rust, e2e 180/180, PWA 18/18, NSIS installer **2.96 MiB**, Android APK **24.4 MiB**. Release verified on the real library: 47,515 articles, 64 MB gzip in **16.7 s**; staged restore abort left the live count at 47,515. Tag/push pending owner approval.
 
 ## Rollout
 
