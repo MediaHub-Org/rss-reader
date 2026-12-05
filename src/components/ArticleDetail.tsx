@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { Feed } from '../types';
 import { store } from '../store/store';
 import { useStore } from '../hooks/useStore';
@@ -19,7 +20,8 @@ type DetailMenu =
 
 const AUDIO_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
-export function ArticleDetail() {
+/** `lead`: reader controls (back/close, previous/next) at the start of the bar. */
+export function ArticleDetail({ lead }: { lead?: ReactNode } = {}) {
   const state = useStore();
   const [menu, setMenu] = useState<DetailMenu | null>(null);
   /** A provider link clicked inside the article body, played above the text. */
@@ -243,7 +245,8 @@ export function ArticleDetail() {
 
   return (
     <article className="detail" onContextMenu={handleContextMenu}>
-      <div className="detail__bar">
+      <div className={`detail__bar${lead ? ' detail__bar--lead' : ''}`}>
+        {lead}
         <div className="detail__actions">
           <button
             type="button"

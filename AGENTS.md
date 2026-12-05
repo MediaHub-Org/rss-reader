@@ -26,8 +26,11 @@ cached articles stay in `localStorage`/IndexedDB on the device.
   so new text never blocks a release.
 - UI changes need an assertion in `scripts/e2e.mjs` (and a unit test when the
   logic is not DOM). Keep the suite hermetic: feeds come from `public/fixtures/`.
-- The reader is always an overlay over the blurred dashboard in every view.
-  There is no width-based split pane; do not reintroduce one.
+- Reader layout (`src/lib/readerMode.ts`): on desktop, card view opens the
+  article full screen over the news column (`ArticleOverlay`) and compact, list
+  and magazine open it in a resizable side panel (`ReaderPanel`). Narrow
+  windows and phones (≤ 68.75rem) always use the full-screen reader, with Back,
+  previous/next and swipes. Both share `useReader`/`useReadingPosition`.
 - Commits are one line, imperative, lowercase after the type (`fix: ...`,
   `feat: ...`, `chore: release 0.13.x`). Releases: bump the version in the four
   files listed in [`docs/RELEASING.md`](docs/RELEASING.md), tag `vX.Y.Z` and push

@@ -124,6 +124,7 @@ const es: Record<string, string> = {
   'Back to article list': 'Volver a la lista',
   'Previous article': 'Artículo anterior',
   'Next article': 'Artículo siguiente',
+  'Resize the reader': 'Cambiar el ancho del lector',
   'Close article': 'Cerrar artículo',
   'No article selected': 'Ningún artículo seleccionado',
   'Choose an article from the list to read it here.': 'Elige un artículo de la lista para leerlo aquí.',

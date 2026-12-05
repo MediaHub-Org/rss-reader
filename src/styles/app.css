@@ -1399,6 +1399,11 @@ body[data-scroll-locked='content'] .content-area {
   margin-bottom: var(--space-2);
 }
 
+/* Focused on open so screen readers start at the title; it is not a control. */
+.detail__title:focus {
+  outline: none;
+}
+
 .detail__title {
   font-size: var(--text-display);
   line-height: 1.2;
@@ -2994,8 +2999,8 @@ kbd {
   flex-wrap: wrap;
 }
 
-/* Every view opens the reader as an overlay over the blurred dashboard, so
-   the content area is a single scroller: the list. */
+/* The content area is a single scroller: the list. The reader is either a
+   full-screen layer over it or a side panel next to it (see the reader block). */
 .content-area {
   position: relative;
 }
@@ -3408,37 +3413,49 @@ kbd {
   }
 }
 
-/* --------------------------- article overlay ---------------------------- */
+/* -------------------------------- reader -------------------------------- */
+/* Two layouts (src/lib/readerMode.ts):
+   - full: card view on desktop takes the whole news column (sidebar and top
+     bar stay usable); phones and narrow windows take the whole screen in
+     every view. Back button, previous/next and swipes.
+   - side: compact, list and magazine views on desktop keep the list on the
+     left and open the article in a resizable panel on the right. */
+
+.main__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.main__body > .content-area {
+  min-width: 0;
+}
+
+/* Full screen. ArticleOverlay measures .content-area and sets the box inline
+   on desktop; the modal variant keeps `inset: 0` (the whole screen). */
 .article-overlay__backdrop {
-  /* Desktop: the reader covers and blurs only the news column, so the sidebar
-     and the top bar stay crisp, visible and usable. ArticleOverlay measures
-     .content-area and sets left/top/width/height inline; the modal variant
-     (narrow layouts, where the sidebar is an off-canvas drawer) keeps the
-     full-window `inset: 0`. */
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, #07090e 46%, transparent);
-  backdrop-filter: blur(22px) saturate(110%);
-  -webkit-backdrop-filter: blur(22px) saturate(110%);
-  padding: clamp(0.5rem, 3vh, 2rem);
+  padding: 0;
+  background: var(--bg);
   overscroll-behavior: contain;
+  animation: fade-in 120ms ease-out;
 }
 
 .article-overlay__dialog {
   position: relative;
-  /* Same modal width as every other popup, with room reserved so the side
-     arrows sit outside the panel instead of clipping the reader surface.
-     Percentages resolve against the whole window. */
-  width: min(48rem, calc(100% - 10rem));
-  max-width: min(48rem, calc(100% - 10rem));
-  /* Same box as every other popup, and the same box for every article: the
-     reader used to grow and shrink with the length of the piece, so the card
-     jumped between a two-paragraph note and a long read. */
-  height: min(86dvh, var(--dialog-max-h));
-  max-height: min(86dvh, var(--dialog-max-h));
-  padding: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  padding: 0 0 env(safe-area-inset-bottom, 0px);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg);
   overflow-y: auto;
   overscroll-behavior: contain;
+  animation: none;
 }
 
 .dialog--bare {
@@ -3446,72 +3463,140 @@ kbd {
 }
 
 .article-overlay__dialog .detail__bar {
-  --detail-bar-bg: var(--panel);
+  --detail-bar-bg: var(--bg);
+  padding-top: max(var(--space-3), env(safe-area-inset-top, 0px));
 }
 
 .article-overlay__dialog .detail {
-  max-width: 100%;
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
   flex-shrink: 0;
   height: auto;
-  padding: 0 clamp(var(--space-5), 4vw, var(--space-7)) var(--space-7);
+  padding: 0 clamp(var(--space-4), 4vw, var(--space-7)) var(--space-7);
 }
 
-.article-overlay__nav {
-  /* Center the navigation alongside the popup in the viewport. */
+/* Side panel and its divider. */
+.reader-resizer {
+  flex: 0 0 0.5rem;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.reader-resizer::before {
+  content: '';
   position: absolute;
-  top: 50%;
-  z-index: 3;
+  inset: 0 auto 0 50%;
+  width: 0.0625rem;
+  background: var(--border);
+  transition: background var(--transition), width var(--transition);
+}
+
+.reader-resizer:hover::before,
+.reader-resizer:focus-visible::before,
+body[data-resizing='reader'] .reader-resizer::before {
+  width: 0.1875rem;
+  margin-left: -0.0625rem;
+  background: var(--accent);
+}
+
+.reader-resizer:focus-visible {
+  outline: none;
+}
+
+body[data-resizing='reader'] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body[data-resizing='reader'] iframe {
+  pointer-events: none;
+}
+
+.reader-panel {
+  flex: 0 0 50%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+
+.reader-panel__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.reader-panel .detail__bar {
+  --detail-bar-bg: var(--panel);
+}
+
+.reader-panel .detail {
+  max-width: 48rem;
+  margin: 0 auto;
+  height: auto;
+  padding: 0 clamp(var(--space-4), 3vw, var(--space-6)) var(--space-7);
+}
+
+/* Reader bar: leave + position + previous/next on the left, actions right. */
+.detail__bar--lead {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.reader-nav {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border: 0.0625rem solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: var(--shadow);
-  transform: translateY(-50%);
-  cursor: pointer;
-  transition:
-    background var(--transition),
-    border-color var(--transition),
-    color var(--transition),
-    opacity var(--transition);
+  gap: var(--space-1);
 }
 
-.article-overlay__nav:hover:not(:disabled) {
-  background: var(--panel-3);
-  border-color: var(--accent);
-  color: var(--accent);
+.reader-nav__position {
+  min-width: 3.5rem;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.article-overlay__nav:disabled {
+.reader-nav__step:disabled {
   opacity: 0.35;
   cursor: default;
 }
 
-.article-overlay__nav--prev {
-  /* The backdrop box is the news column, so percentages already resolve
-     against it: no sidebar shift to compensate. */
-  left: max(1.25rem, calc(50% - 24rem - 3.75rem));
+/* The next article slides in from the side it came from. */
+.reader-page[data-enter='next'] {
+  animation: reader-from-right 180ms cubic-bezier(0.2, 0, 0.2, 1);
 }
 
-.article-overlay__nav--next {
-  right: max(1.25rem, calc(50% - 24rem - 3.75rem));
+.reader-page[data-enter='previous'] {
+  animation: reader-from-left 180ms cubic-bezier(0.2, 0, 0.2, 1);
+}
+
+@keyframes reader-from-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(2.5rem);
+  }
+}
+
+@keyframes reader-from-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-2.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-page[data-enter] {
+    animation: none;
+  }
 }
 
 @media (max-width: 720px) {
-  .article-overlay__nav {
-    display: none;
-  }
-
-  .article-overlay__dialog {
-    width: 96vw;
-    max-width: 96vw;
-  }
-
-  .article-overlay__dialog .detail {
-    padding: 0 var(--space-4) var(--space-5);
+  .reader-nav__position {
+    min-width: 2.75rem;
   }
 }

@@ -1,39 +1,42 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { store } from '../store/store';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, TouchEvent } from 'react';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { useStore } from '../hooks/useStore';
-import { useVisibleArticlesContext } from '../hooks/visibleArticlesContext';
+import { useReader, useReadingPosition } from '../hooks/useReader';
 import { leaveArticle } from '../lib/viewHistory';
-import { flushPositions, positionFor, rememberPosition, clampPosition } from '../lib/readingPosition';
+import { NARROW_QUERY, swipeDirection } from '../lib/readerMode';
 import { ArticleDetail } from './ArticleDetail';
 import { Dialog } from './Dialog';
-import { Icon } from './Icon';
+import { ReaderNav } from './ReaderNav';
 import { t } from '../lib/i18n';
 import { cleanTitle } from '../lib/format';
 
-/** Reader overlay: blurred backdrop over the news column, previous/next arrows and close. */
-type BackdropFrame = { left: number; top: number; width: number; height: number };
+/**
+ * Full-screen reader. On desktop (card view) it takes the whole news column and
+ * leaves the sidebar and the top bar usable; on phones and narrow windows it
+ * takes the whole screen in every view. Back button, previous/next, arrow keys
+ * and horizontal swipes move through the visible list.
+ */
+type Frame = { left: number; top: number; width: number; height: number };
 
-/** Box of the news column: the reader neither covers nor blurs the sidebar. */
-function readContentFrame(): BackdropFrame | null {
+/** Box of the news column: the desktop reader neither covers the sidebar nor the top bar. */
+function readContentFrame(): Frame | null {
   const element = document.querySelector('.content-area');
   if (!element) return null;
   const rect = element.getBoundingClientRect();
   return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
+/** Elements whose own horizontal gestures win over the article swipe. */
+const OWN_GESTURES = 'iframe, video, audio, input, textarea, pre, table, .media-embed';
+
 export function ArticleOverlay() {
-  const state = useStore();
-
   /**
-   * On narrow layouts the sidebar is an off-canvas drawer, so the reader keeps
-   * the modal behaviour (trap, aria-modal, everything locked). On desktop it is
-   * non-modal: the sidebar and the top bar stay crisp, reachable and usable.
+   * On narrow layouts the sidebar is an off-canvas drawer, so the reader is
+   * modal (trap, aria-modal, everything locked). On desktop it is non-modal:
+   * the sidebar and the top bar stay reachable and usable.
    */
-  const modal = useMediaQuery('(max-width: 68.75rem)');
-
-  const [frame, setFrame] = useState<BackdropFrame | null>(() => readContentFrame());
+  const modal = useMediaQuery(NARROW_QUERY);
+  const [frame, setFrame] = useState<Frame | null>(() => readContentFrame());
 
   useLayoutEffect(() => {
     if (modal) return;
@@ -55,22 +58,10 @@ export function ArticleOverlay() {
 
   const backdropStyle: CSSProperties | undefined =
     !modal && frame
-      ? {
-          left: frame.left,
-          top: frame.top,
-          width: frame.width,
-          height: frame.height,
-          right: 'auto',
-          bottom: 'auto',
-        }
+      ? { left: frame.left, top: frame.top, width: frame.width, height: frame.height, right: 'auto', bottom: 'auto' }
       : undefined;
 
-  /**
-   * The blurred grid behind the reader is decoration, not a second page: it
-   * must leave the tab order and the accessibility tree. `.content-area` is a
-   * stable node (the list inside it may re-render), and the reader itself is
-   * rendered at the app root, so the sidebar and top bar stay usable.
-   */
+  /* The list behind the reader leaves the tab order and the accessibility tree. */
   useEffect(() => {
     const content = document.querySelector<HTMLElement>('.content-area');
     if (!content) return;
@@ -80,64 +71,47 @@ export function ArticleOverlay() {
     };
   }, []);
 
-  const { ids, ensureIds } = useVisibleArticlesContext();
+  const { article, ids, position, previous, next, open } = useReader();
 
-  // Full-view ids are resolved only when the reader opens, not at startup.
-  useEffect(() => {
-    ensureIds();
-  }, [ensureIds]);
-
-  const article = useMemo(
-    () =>
-      Object.values(state.articles)
-        .flat()
-        .find((item) => item.id === state.ui.activeArticleId),
-    [state.articles, state.ui.activeArticleId]
-  );
-
-  useEffect(() => {
-    if (state.ui.activeArticleId && !article) {
-      void store.ensureArticle(state.ui.activeArticleId);
-    }
-  }, [article, state.ui.activeArticleId]);
-
-  /**
-   * The reader keeps its own scroll container (the dialog). Remember where the
-   * article was left and restore it on open; the dashboard behind the backdrop
-   * keeps its own position untouched.
-   */
+  const scrollerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const articleId = article?.id ?? null;
-  useEffect(() => {
-    if (!articleId) return;
-    const scroller = contentRef.current?.closest<HTMLElement>('.article-overlay__dialog');
-    if (!scroller) return;
+  useLayoutEffect(() => {
+    scrollerRef.current = contentRef.current?.closest<HTMLElement>('.article-overlay__dialog') ?? null;
+  });
+  useReadingPosition(scrollerRef, articleId);
 
-    const target = positionFor(articleId);
-    const frame = requestAnimationFrame(() => {
-      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      scroller.scrollTop = clampPosition(target, max);
-    });
-    const onScroll = () => rememberPosition(articleId, scroller.scrollTop);
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      cancelAnimationFrame(frame);
-      scroller.removeEventListener('scroll', onScroll);
-      flushPositions();
-    };
-  }, [articleId]);
+  /* Slide the new article in from the side it came from. */
+  const lastIndex = useRef(position);
+  const [enter, setEnter] = useState<'next' | 'previous' | null>(null);
+  useEffect(() => {
+    if (position && lastIndex.current && position !== lastIndex.current) {
+      setEnter(position > lastIndex.current ? 'next' : 'previous');
+    }
+    lastIndex.current = position;
+  }, [position]);
+
+  const touch = useRef<{ x: number; y: number; at: number } | null>(null);
+  const onTouchStart = (event: TouchEvent) => {
+    const target = event.target as Element;
+    if (event.touches.length !== 1 || target.closest(OWN_GESTURES)) {
+      touch.current = null;
+      return;
+    }
+    const point = event.touches[0];
+    touch.current = { x: point.clientX, y: point.clientY, at: Date.now() };
+  };
+  const onTouchEnd = (event: TouchEvent) => {
+    const start = touch.current;
+    touch.current = null;
+    if (!start || window.getSelection()?.toString()) return;
+    const point = event.changedTouches[0];
+    const swipe = swipeDirection(point.clientX - start.x, point.clientY - start.y, Date.now() - start.at);
+    if (swipe === 'next' && next) open(next);
+    if (swipe === 'previous' && previous) open(previous);
+  };
 
   if (!article) return null;
-
-  const index = article ? ids.indexOf(article.id) : -1;
-  const previous = index > 0 ? ids[index - 1] : null;
-  const next = index >= 0 && index < ids.length - 1 ? ids[index + 1] : null;
-  const position = index >= 0 ? index + 1 : 0;
-
-  const open = (id: string) => {
-    if (!state.readIds[id]) store.toggleRead(id);
-    void store.ensureArticle(id).then(() => store.setActiveArticle(id));
-  };
 
   return (
     <Dialog
@@ -151,32 +125,6 @@ export function ArticleOverlay() {
       className="article-overlay__dialog"
       backdropClassName="article-overlay__backdrop"
       backdropStyle={backdropStyle}
-      backdropChildren={
-        <>
-          <button
-            type="button"
-            className="article-overlay__nav article-overlay__nav--prev"
-            onClick={() => previous && open(previous)}
-            disabled={!previous}
-            aria-label={t('Previous article')}
-            aria-keyshortcuts="ArrowLeft"
-            title={t('Previous article')}
-          >
-            <Icon name="back" size={20} />
-          </button>
-          <button
-            type="button"
-            className="article-overlay__nav article-overlay__nav--next"
-            onClick={() => next && open(next)}
-            disabled={!next}
-            aria-label={t('Next article')}
-            aria-keyshortcuts="ArrowRight"
-            title={t('Next article')}
-          >
-            <Icon name="chevronRight" size={20} />
-          </button>
-        </>
-      }
     >
       <p className="sr-only" role="status" aria-live="polite">
         {t('Article {index} of {total}: {title}', {
@@ -185,8 +133,26 @@ export function ArticleOverlay() {
           title: cleanTitle(article.title),
         })}
       </p>
-      <div ref={contentRef}>
-        <ArticleDetail />
+      <div
+        ref={contentRef}
+        key={article.id}
+        className="reader-page"
+        data-enter={enter ?? undefined}
+        onTouchStart={onTouchStart}
+        onTouchEnd={onTouchEnd}
+      >
+        <ArticleDetail
+          lead={
+            <ReaderNav
+              exit="back"
+              position={position}
+              total={ids.length}
+              previous={previous}
+              next={next}
+              onOpen={open}
+            />
+          }
+        />
       </div>
     </Dialog>
   );

@@ -41,7 +41,7 @@ const context = await browser.newContext({
 await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
 const page = await context.newPage();
 
-/** Every view opens the reader as an overlay; use the app flag to know the view. */
+/** Card view opens the reader full screen, the others in a side panel; the app flag says which view is up. */
 const waitForList = () =>
   page.waitForFunction(
     () => document.querySelector('.app')?.getAttribute('data-article-open') === 'false',
@@ -166,21 +166,19 @@ try {
   await page.click('.article-card >> nth=0');
   await page.waitForSelector('.detail .content');
   check(
-    'Card view opens the reader overlay over the list',
-    (await page.locator('.article-overlay__backdrop .article-overlay__dialog .detail').count()) === 1
+    'Card view opens the reader full screen over the news column',
+    (await page.locator('.article-overlay__backdrop .article-overlay__dialog .detail').count()) === 1 &&
+      (await page.getAttribute('.app', 'data-reader-mode')) === 'full' &&
+      (await page.locator('.reader-panel').count()) === 0
   );
   check(
-    'Reader has no close X or Back button',
-    (await page.locator('.article-overlay__close').count()) === 0 &&
-      (await page.locator('.detail .ghost-button:has-text("Back")').count()) === 0
+    'Full-screen reader has Back and previous/next in its bar',
+    (await page.locator('.detail__bar .reader-nav__exit--back').count()) === 1 &&
+      (await page.locator('.detail__bar .reader-nav__step--prev').count()) === 1 &&
+      (await page.locator('.detail__bar .reader-nav__step--next').count()) === 1 &&
+      /\d+ \/ \d+/.test((await page.textContent('.reader-nav__position')) || '')
   );
   await page.waitForTimeout(200);
-  const overlayWidth = (await page.locator('.article-overlay__dialog').boundingBox())?.width ?? 0;
-  check(
-    'Reader popup uses the same width as every other popup',
-    formDialogWidth > 0 && Math.abs(overlayWidth - formDialogWidth) < 1,
-    `${Math.round(overlayWidth)}px / ${Math.round(formDialogWidth)}px`
-  );
   const overlayGeometry = await page.evaluate(() => {
     const box = (selector) => {
       const el = document.querySelector(selector);
@@ -188,29 +186,20 @@ try {
       const rect = el.getBoundingClientRect();
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     };
-    const windowBox = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
     const sidebar = box('.sidebar');
     const topbar = box('.topbar');
-    const content = box('.content-area');
-    const backdrop = box('.article-overlay__backdrop');
-    const dialog = box('.article-overlay__dialog');
     const hit = (target) =>
       target
         ? document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2)
         : null;
     const sidebarHit = hit(sidebar);
     const topbarHit = hit(topbar);
-    const blur = getComputedStyle(document.querySelector('.article-overlay__backdrop')).backdropFilter;
     return {
-      window: windowBox,
-      sidebar,
-      topbar,
-      content,
-      backdrop,
-      dialog,
+      content: box('.content-area'),
+      backdrop: box('.article-overlay__backdrop'),
+      dialog: box('.article-overlay__dialog'),
       sidebarReachable: Boolean(sidebarHit && sidebarHit.closest('.sidebar')),
       topbarReachable: Boolean(topbarHit && topbarHit.closest('.topbar')),
-      blur,
       contentLocked:
         document.body.dataset.scrollLocked === 'content' &&
         getComputedStyle(document.querySelector('.content-area')).overflowY === 'hidden',
@@ -223,35 +212,20 @@ try {
     };
   });
   const { content, backdrop, dialog } = overlayGeometry;
+  const same = (a, b) =>
+    Boolean(a && b) &&
+    Math.abs(a.x - b.x) < 1 &&
+    Math.abs(a.y - b.y) < 1 &&
+    Math.abs(a.width - b.width) < 1 &&
+    Math.abs(a.height - b.height) < 1;
   check(
-    'Reader backdrop covers and blurs only the news column',
-    Boolean(content && backdrop) &&
-      Math.abs(backdrop.x - content.x) < 1 &&
-      Math.abs(backdrop.y - content.y) < 1 &&
-      Math.abs(backdrop.width - content.width) < 1 &&
-      Math.abs(backdrop.height - content.height) < 1 &&
-      Math.abs(backdrop.x - overlayGeometry.window.x) > 1,
-    JSON.stringify(backdrop)
+    'Full-screen reader fills exactly the news column',
+    same(backdrop, content) && same(dialog, content),
+    JSON.stringify({ content, dialog })
   );
   check(
     'Sidebar and top bar stay reachable while reading',
     overlayGeometry.sidebarReachable && overlayGeometry.topbarReachable
-  );
-  check(
-    'Reader blurs harder than the old 14px',
-    /blur\(\s*(\d+(?:\.\d+)?)px/.test(overlayGeometry.blur) &&
-      Number(overlayGeometry.blur.match(/blur\(\s*(\d+(?:\.\d+)?)px/)[1]) > 14,
-    overlayGeometry.blur
-  );
-  /* The reader centres over the news column, not the window: with the sidebar
-     in layout the two centres are more than 50px apart, so this cannot pass
-     by accident. */
-  check(
-    'Reader popup is centered over the news column, not the window',
-    Boolean(content && dialog) &&
-      Math.abs(dialog.x + dialog.width / 2 - (content.x + content.width / 2)) < 2 &&
-      Math.abs(dialog.x + dialog.width / 2 - (overlayGeometry.window.x + overlayGeometry.window.width / 2)) > 50,
-    JSON.stringify({ dialog, content })
   );
   check(
     'Non-modal reader locks only the news column',
@@ -280,7 +254,7 @@ try {
     el.scrollTop = 0;
     return scrolled;
   });
-  check('Long articles remain scrollable inside the popup', readerScrolls);
+  check('Long articles remain scrollable inside the reader', readerScrolls);
   const html = await page.innerHTML('.detail .content');
   check('Article content rendered', html.trim().length > 100, `${html.length} chars`);
   check('No <script> injected from feed HTML', !/<script/i.test(html));
@@ -516,9 +490,57 @@ try {
   await page.click('.article-card >> nth=0');
   await page.waitForSelector('.detail');
   check(
-    'List view opens the article as an overlay over the list',
-    (await page.locator('.article-overlay__backdrop .detail').count()) === 1 &&
-      (await page.locator('.content-area--split').count()) === 0
+    'List view opens the article in a side panel next to the list',
+    (await page.locator('.reader-panel .detail').count()) === 1 &&
+      (await page.locator('.article-overlay__dialog').count()) === 0 &&
+      (await page.getAttribute('.app', 'data-reader-mode')) === 'side'
+  );
+  const sideLayout = await page.evaluate(() => {
+    const list = document.querySelector('.content-area').getBoundingClientRect();
+    const panel = document.querySelector('.reader-panel').getBoundingClientRect();
+    return {
+      listWidth: list.width,
+      panelLeft: panel.left,
+      listRight: list.right,
+      listInert: Boolean(document.querySelector('.content-area').inert),
+      locked: document.body.dataset.scrollLocked ?? null,
+      close: document.querySelectorAll('.reader-panel .reader-nav__exit--close').length,
+    };
+  });
+  check(
+    'Side panel leaves the list visible, usable and scrollable',
+    sideLayout.listWidth > 300 &&
+      sideLayout.panelLeft >= sideLayout.listRight &&
+      !sideLayout.listInert &&
+      sideLayout.locked === null &&
+      sideLayout.close === 1,
+    JSON.stringify(sideLayout)
+  );
+  const sideFirst = (await page.textContent('.reader-panel .detail__title'))?.trim();
+  await page.click('.article-card >> nth=1');
+  await page.waitForFunction(
+    (previous) => document.querySelector('.reader-panel .detail__title')?.textContent?.trim() !== previous,
+    sideFirst,
+    { timeout: 5_000 }
+  );
+  check('Clicking another row swaps the article in the side panel', (await page.locator('.reader-panel').count()) === 1);
+  const widthBefore = Number(await page.getAttribute('.reader-resizer', 'aria-valuenow'));
+  await page.focus('.reader-resizer');
+  await page.keyboard.press('Shift+ArrowLeft');
+  const widthAfter = Number(await page.getAttribute('.reader-resizer', 'aria-valuenow'));
+  const storedWidth = await page.evaluate(() => Number(localStorage.getItem('rss-reader:reader-width')));
+  check(
+    'Side panel resizes from its divider and remembers the width',
+    widthAfter === widthBefore + 10 && Math.round(storedWidth * 100) === widthAfter &&
+      (await page.textContent('.reader-panel .detail__title'))?.trim() !== sideFirst,
+    `${widthBefore}% → ${widthAfter}% (stored ${storedWidth})`
+  );
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.click('.article-card >> nth=0');
+  await page.waitForFunction(
+    (expected) => document.querySelector('.reader-panel .detail__title')?.textContent?.trim() === expected,
+    sideFirst,
+    { timeout: 5_000 }
   );
   const listSeparator = await page.$eval(
     '.article-grid--list .article-grid__item',
@@ -543,8 +565,8 @@ try {
     await page.waitForSelector(`.${className}`);
     if (label === 'Magazine view') {
       await page.click('.article-card >> nth=0');
-      await page.waitForSelector('.article-overlay__dialog');
-      check('Magazine view opens the reader as an overlay', true);
+      await page.waitForSelector('.reader-panel .detail');
+      check('Magazine view opens the reader in the side panel', true);
       await closeArticle();
     }
   }
@@ -618,11 +640,11 @@ try {
     }
   });
 
-  /* ----------------------- card overlay arrows ------------------------- */
+  /* ----------------------- card reader arrows -------------------------- */
   await page.click('.article-card >> nth=0');
   await page.waitForSelector('.article-overlay__dialog');
   const overlayFirst = (await page.textContent('.detail__title'))?.trim();
-  await page.click('.article-overlay__nav--next');
+  await page.click('.reader-nav__step--next');
   await page.waitForFunction(
     (previous) => document.querySelector('.detail__title')?.textContent?.trim() !== previous,
     overlayFirst,
@@ -630,26 +652,28 @@ try {
   );
   const overlayNext = (await page.textContent('.detail__title'))?.trim();
   check(
-    'Card overlay next arrow opens the next article',
+    'Card reader next arrow opens the next article',
     Boolean(overlayNext) && overlayNext !== overlayFirst,
     `${overlayFirst} → ${overlayNext}`
   );
-  await page.click('.article-overlay__nav--prev');
+  await page.click('.reader-nav__step--prev');
   await page.waitForFunction(
     (expected) => document.querySelector('.detail__title')?.textContent?.trim() === expected,
     overlayFirst,
     { timeout: 5_000 }
   );
-  check('Card overlay previous arrow returns', true);
-  await closeArticle();
+  check('Card reader previous arrow returns', true);
+  await page.click('.reader-nav__exit--back');
+  await waitForList();
+  check('Back button returns to the list', true);
 
   /* --------------- keyboard shortcuts + reader a11y -------------------- */
   await page.click('.article-card >> nth=0');
   await page.waitForSelector('.article-overlay__dialog');
   check(
     'Reader arrows expose their keyboard shortcuts',
-    (await page.getAttribute('.article-overlay__nav--prev', 'aria-keyshortcuts')) === 'ArrowLeft' &&
-      (await page.getAttribute('.article-overlay__nav--next', 'aria-keyshortcuts')) === 'ArrowRight'
+    (await page.getAttribute('.reader-nav__step--prev', 'aria-keyshortcuts')) === 'ArrowLeft' &&
+      (await page.getAttribute('.reader-nav__step--next', 'aria-keyshortcuts')) === 'ArrowRight'
   );
   const announcement =
     (await page.textContent('.article-overlay__dialog [role="status"]'))?.trim() || '';
@@ -1704,7 +1728,51 @@ try {
     .first()
     .isVisible();
   check('Small screens show reader actions as icons only', !actionLabelVisible);
+  const mobileReader = await page.evaluate(() => {
+    const box = document.querySelector('.article-overlay__backdrop').getBoundingClientRect();
+    return {
+      full: box.x === 0 && box.y === 0 && box.width === window.innerWidth && box.height === window.innerHeight,
+      modal: document.querySelector('.article-overlay__dialog').getAttribute('aria-modal'),
+    };
+  });
+  check('Phones open the reader full screen and modal', mobileReader.full && mobileReader.modal === 'true', JSON.stringify(mobileReader));
+  const swipe = (from, to) =>
+    page.evaluate(
+      ([a, b]) => {
+        const el = document.querySelector('.reader-page .detail__header');
+        const touch = (x) => new Touch({ identifier: 1, target: el, clientX: x, clientY: 300 });
+        el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [touch(a)], changedTouches: [touch(a)] }));
+        el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [touch(b)] }));
+      },
+      [from, to]
+    );
+  const swipeFirst = (await page.textContent('.detail__title'))?.trim();
+  await swipe(320, 120);
+  await page.waitForFunction(
+    (previous) => document.querySelector('.detail__title')?.textContent?.trim() !== previous,
+    swipeFirst,
+    { timeout: 5_000 }
+  );
+  check('Swiping left opens the next article', true);
+  await swipe(80, 300);
+  await page.waitForFunction(
+    (expected) => document.querySelector('.detail__title')?.textContent?.trim() === expected,
+    swipeFirst,
+    { timeout: 5_000 }
+  );
+  check('Swiping right returns to the previous article', true);
   await closeArticle();
+  await page.click('.topbar__view');
+  await page.click('.view-menu__item:has-text("List view")');
+  await page.locator('.article-card').first().click();
+  await page.waitForSelector('.article-overlay__dialog');
+  check(
+    'Phones use the full-screen reader in list view too',
+    (await page.locator('.reader-panel').count()) === 0 && (await page.getAttribute('.app', 'data-reader-mode')) === 'full'
+  );
+  await closeArticle();
+  await page.click('.topbar__view');
+  await page.click('.view-menu__item:has-text("Card view")');
 
   /* ------------------------- inline media providers --------------------- */
   await page.setViewportSize({ width: 1440, height: 900 });

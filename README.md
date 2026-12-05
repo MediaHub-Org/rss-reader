@@ -66,8 +66,10 @@ simple download-and-install path.
 
 ## Highlights
 
-- **Four layouts** — cards, list, magazine and compact. Every layout opens the
-  reader as a popup over a blurred dashboard.
+- **Four layouts** — cards, list, magazine and compact. On desktop, card view opens
+  the article full screen over the news column; list, compact and magazine open it in
+  a resizable side panel next to the list. Phones always read full screen, with a
+  Back button and left/right swipes.
 - **Filters and search** — all/unread/starred, plus case-sensitive, full-text and
   regular-expression options attached to the search field.
 - **Stars and rules** — keep articles, or automatically mark/star new arrivals with
@@ -107,7 +109,7 @@ feeds in November 2026. Subscribed
 mapped into normal articles; the legacy RSS URL is still used as a fallback while it
 exists. Reddit posts also open in an inline card in the reader.
 
-**Reading.** Card, list, magazine and compact layouts. Automatic feed refresh is off by default; choose 15 min, 30 min, 1 hour or 3 hours in Preferences, or refresh manually whenever you want. Every layout opens the article in an overlay over a blurred background, with previous/next arrows. Article HTML
+**Reading.** Card, list, magazine and compact layouts. Automatic feed refresh is off by default; choose 15 min, 30 min, 1 hour or 3 hours in Preferences, or refresh manually whenever you want. Card view opens the article full screen (Back button, previous/next, arrow keys); list, compact and magazine open it in a side panel beside the list, resizable from its divider (drag, or arrow keys on the divider) and remembered between sessions. On phones and narrow windows every layout reads full screen and you swipe left/right for the next/previous article. Article HTML
 is sanitized, relative URLs are resolved, and external links open safely in a new tab.
 Mark as read works per article, all visible, or older than 1/3/7 days. Keyboard: `j`/`k`
 or the arrows move through articles, `m` toggles read, `s` stars, `1`-`4` switch layouts

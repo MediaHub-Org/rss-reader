@@ -13,6 +13,9 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ArticleList } from './components/ArticleList';
 import { ArticleOverlay } from './components/ArticleOverlay';
+import { ReaderPanel } from './components/ReaderPanel';
+import { useMediaQuery } from './hooks/useMediaQuery';
+import { NARROW_QUERY, readerMode } from './lib/readerMode';
 import { AddFeedDialog } from './components/AddFeedDialog';
 import type { SettingsSection } from './components/SettingsDialog';
 import type { DataTab } from './components/DataDialog';
@@ -37,6 +40,10 @@ const SHORTCUT_VIEWS: ArticleView[] = ['card', 'compact', 'list', 'magazine'];
 
 export default function App() {
   const state = useStore();
+  // Full screen on phones and in card view; a side panel beside the other views.
+  const narrow = useMediaQuery(NARROW_QUERY);
+  const mode = readerMode(state.prefs.viewMode, narrow);
+  const reading = Boolean(state.ui.activeArticleId);
   const [addOpen, setAddOpen] = useState(false);
   const [addFolder, setAddFolder] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -102,9 +109,8 @@ export default function App() {
     [state]
   );
 
-  /* The reader restores each article's own scroll position when the overlay
-     opens (ArticleOverlay); the dashboard keeps its own scroll behind the
-     blurred backdrop. */
+  /* The reader restores each article's own scroll position when it opens
+     (useReadingPosition); the list keeps its own scroll. */
 
   /* desktop tray: close-to-tray preference, login item, unread tooltip and
      the tray's "Refresh feeds" action */
@@ -302,7 +308,8 @@ export default function App() {
         className="app"
       data-sidebar-open={state.ui.sidebarOpen}
       data-sidebar-collapsed={state.prefs.sidebarCollapsed}
-      data-article-open={Boolean(state.ui.activeArticleId)}
+      data-article-open={reading}
+      data-reader-mode={mode}
     >
       <a className="skip-link" href="#main-content">
         {t('Skip to content')}
@@ -334,15 +341,18 @@ export default function App() {
             onSettings={() => openSettings('preferences')}
           />
 
-          <main className="content-area" id="main-content" tabIndex={-1}>
-            <div className="content-area__list">
-              <ArticleList onAddFeed={() => setAddOpen(true)} onImport={() => setDataOpen(true)} />
-            </div>
-          </main>
+          <div className="main__body">
+            <main className="content-area" id="main-content" tabIndex={-1}>
+              <div className="content-area__list">
+                <ArticleList onAddFeed={() => setAddOpen(true)} onImport={() => setDataOpen(true)} />
+              </div>
+            </main>
+            {reading && mode === 'side' && <ReaderPanel />}
+          </div>
         </div>
       </div>
 
-      {state.ui.activeArticleId && <ArticleOverlay />}
+      {reading && mode === 'full' && <ArticleOverlay />}
 
       <AddFeedDialog
         open={addOpen}
