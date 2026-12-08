@@ -20,8 +20,8 @@ type DetailMenu =
 
 const AUDIO_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
-/** `lead`: reader controls (back/close, previous/next) at the start of the bar. */
-export function ArticleDetail({ lead }: { lead?: ReactNode } = {}) {
+/** `lead`: the reader's back control at the start of the bar; `pager`: the floating previous/next control. */
+export function ArticleDetail({ lead, pager }: { lead?: ReactNode; pager?: ReactNode } = {}) {
   const state = useStore();
   const [menu, setMenu] = useState<DetailMenu | null>(null);
   /** A provider link clicked inside the article body, played above the text. */
@@ -491,6 +491,8 @@ export function ArticleDetail({ lead }: { lead?: ReactNode } = {}) {
           </p>
         )}
       </div>
+
+      {pager && <div className="detail__pager">{pager}</div>}
 
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} items={menuItems()} onClose={() => setMenu(null)} />

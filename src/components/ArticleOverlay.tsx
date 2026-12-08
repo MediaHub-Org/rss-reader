@@ -6,7 +6,7 @@ import { leaveArticle } from '../lib/viewHistory';
 import { NARROW_QUERY, swipeDirection } from '../lib/readerMode';
 import { ArticleDetail } from './ArticleDetail';
 import { Dialog } from './Dialog';
-import { ReaderNav } from './ReaderNav';
+import { ReaderNav, ReaderPager } from './ReaderNav';
 import { t } from '../lib/i18n';
 import { cleanTitle } from '../lib/format';
 
@@ -142,9 +142,9 @@ export function ArticleOverlay() {
         onTouchEnd={onTouchEnd}
       >
         <ArticleDetail
-          lead={
-            <ReaderNav
-              exit="back"
+          lead={<ReaderNav />}
+          pager={
+            <ReaderPager
               position={position}
               total={ids.length}
               previous={previous}

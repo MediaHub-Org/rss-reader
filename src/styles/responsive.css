@@ -167,6 +167,10 @@
     flex-wrap: wrap;
   }
 
+  .detail__bar--lead {
+    flex-wrap: wrap;
+  }
+
   /* Phones: the five reader actions keep only their icons. Every control has
      an aria-label (and now a title), so the meaning stays available. */
   .detail__actions .ghost-button span {

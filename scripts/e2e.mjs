@@ -172,11 +172,11 @@ try {
       (await page.locator('.reader-panel').count()) === 0
   );
   check(
-    'Full-screen reader has Back and previous/next in its bar',
-    (await page.locator('.detail__bar .reader-nav__exit--back').count()) === 1 &&
-      (await page.locator('.detail__bar .reader-nav__step--prev').count()) === 1 &&
-      (await page.locator('.detail__bar .reader-nav__step--next').count()) === 1 &&
-      /\d+ \/ \d+/.test((await page.textContent('.reader-nav__position')) || '')
+    'Full-screen reader has Back in its bar and a floating previous/next pager',
+    (await page.locator('.detail__bar .reader-nav__exit').count()) === 1 &&
+      (await page.locator('.detail__pager .reader-nav__step--prev').count()) === 1 &&
+      (await page.locator('.detail__pager .reader-nav__step--next').count()) === 1 &&
+      /\d+ \/ \d+/.test((await page.textContent('.reader-pager .reader-nav__position')) || '')
   );
   await page.waitForTimeout(200);
   const overlayGeometry = await page.evaluate(() => {
@@ -504,7 +504,7 @@ try {
       listRight: list.right,
       listInert: Boolean(document.querySelector('.content-area').inert),
       locked: document.body.dataset.scrollLocked ?? null,
-      close: document.querySelectorAll('.reader-panel .reader-nav__exit--close').length,
+      close: document.querySelectorAll('.reader-panel .reader-nav__exit').length,
     };
   });
   check(
@@ -663,7 +663,7 @@ try {
     { timeout: 5_000 }
   );
   check('Card reader previous arrow returns', true);
-  await page.click('.reader-nav__exit--back');
+  await page.click('.reader-nav__exit');
   await waitForList();
   check('Back button returns to the list', true);
 

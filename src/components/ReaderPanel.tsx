@@ -9,7 +9,7 @@ import {
   MIN_READER_WIDTH,
 } from '../lib/readerMode';
 import { ArticleDetail } from './ArticleDetail';
-import { ReaderNav } from './ReaderNav';
+import { ReaderNav, ReaderPager } from './ReaderNav';
 import { t } from '../lib/i18n';
 import { cleanTitle } from '../lib/format';
 
@@ -107,9 +107,9 @@ export function ReaderPanel() {
         </p>
         <div className="reader-panel__scroll" ref={scrollerRef}>
           <ArticleDetail
-            lead={
-              <ReaderNav
-                exit="close"
+            lead={<ReaderNav />}
+            pager={
+              <ReaderPager
                 position={position}
                 total={ids.length}
                 previous={previous}

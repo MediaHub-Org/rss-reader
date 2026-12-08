@@ -1382,6 +1382,7 @@ body[data-scroll-locked='content'] .content-area {
 
 .detail__scroll {
   min-height: 0;
+  flex: 1 1 auto;
 }
 
 .detail__header {
@@ -3472,6 +3473,7 @@ kbd {
   max-width: 48rem;
   margin: 0 auto;
   flex-shrink: 0;
+  min-height: 100%;
   height: auto;
   padding: 0 clamp(var(--space-4), 4vw, var(--space-7)) var(--space-7);
 }
@@ -3520,7 +3522,7 @@ body[data-resizing='reader'] iframe {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
+  background: var(--bg);
 }
 
 .reader-panel__scroll {
@@ -3531,26 +3533,59 @@ body[data-resizing='reader'] iframe {
 }
 
 .reader-panel .detail__bar {
-  --detail-bar-bg: var(--panel);
+  --detail-bar-bg: var(--bg);
 }
 
 .reader-panel .detail {
   max-width: 48rem;
   margin: 0 auto;
+  min-height: 100%;
   height: auto;
   padding: 0 clamp(var(--space-4), 3vw, var(--space-6)) var(--space-7);
 }
 
-/* Reader bar: leave + position + previous/next on the left, actions right. */
+/* Reader bar: leave (a raised chip) on the left, actions on the right, one row. */
 .detail__bar--lead {
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .reader-nav {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.reader-nav__exit {
+  background: var(--panel);
+  border: 0.0625rem solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  padding-inline: var(--space-3);
+}
+
+.reader-nav__exit:hover:not(:disabled) {
+  background: var(--panel-2);
+}
+
+/* Floating previous/next control, pinned to the bottom right of the reader. */
+.detail__pager {
+  position: sticky;
+  bottom: var(--space-4);
+  align-self: flex-end;
+  z-index: var(--z-sticky);
+  margin-top: var(--space-4);
+}
+
+.reader-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.1875rem;
+  border: 0.0625rem solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  box-shadow: var(--shadow);
 }
 
 .reader-nav__position {
@@ -3564,6 +3599,18 @@ body[data-resizing='reader'] iframe {
 .reader-nav__step:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+/* The animated page fills the reader so a short article still puts the pager
+   at the bottom; long articles scroll normally. */
+.reader-page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-page > .detail {
+  flex: 1 1 auto;
 }
 
 /* The next article slides in from the side it came from. */

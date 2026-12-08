@@ -2,9 +2,26 @@ import { leaveArticle } from '../lib/viewHistory';
 import { t } from '../lib/i18n';
 import { Icon } from './Icon';
 
-interface ReaderNavProps {
-  /** `back` in the full-screen reader, `close` in the side panel. */
-  exit: 'back' | 'close';
+/** Leave the reader: back to the list it was opened from. */
+export function ReaderNav() {
+  return (
+    <div className="reader-nav">
+      <button
+        type="button"
+        className="ghost-button reader-nav__exit"
+        onClick={leaveArticle}
+        aria-label={t('Back to article list')}
+        title={t('Back to article list')}
+        aria-keyshortcuts="Escape"
+      >
+        <Icon name="back" size={16} />
+        <span>{t('Back')}</span>
+      </button>
+    </div>
+  );
+}
+
+interface ReaderPagerProps {
   position: number;
   total: number;
   previous: string | null;
@@ -12,21 +29,10 @@ interface ReaderNavProps {
   onOpen: (id: string) => void;
 }
 
-/** Leading controls of the reader bar: leave, position and previous/next. */
-export function ReaderNav({ exit, position, total, previous, next, onOpen }: ReaderNavProps) {
+/** Previous/next article, floating over the bottom right of the reader. */
+export function ReaderPager({ position, total, previous, next, onOpen }: ReaderPagerProps) {
   return (
-    <div className="reader-nav">
-      <button
-        type="button"
-        className={`ghost-button reader-nav__exit reader-nav__exit--${exit}`}
-        onClick={leaveArticle}
-        aria-label={t(exit === 'back' ? 'Back to article list' : 'Close article')}
-        title={t(exit === 'back' ? 'Back to article list' : 'Close article')}
-        aria-keyshortcuts="Escape"
-      >
-        <Icon name={exit === 'back' ? 'back' : 'close'} size={16} />
-        {exit === 'back' && <span>{t('Back')}</span>}
-      </button>
+    <div className="reader-pager">
       <button
         type="button"
         className="icon-button reader-nav__step reader-nav__step--prev"
