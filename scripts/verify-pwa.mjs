@@ -95,7 +95,7 @@ try {
   check('Service worker registered and active', Boolean(swState.script), swState.script || '');
   check('Page controlled by the service worker', swState.controlled, swState.scope || '');
 
-  const shellCached = await page.evaluate(async () => {
+  const readShellCache = () => page.evaluate(async () => {
     const names = await caches.keys();
     // Open the app's own cache, by name: caches.keys() can also list caches created by
     // something else in the profile (an extension, another service worker), and taking
@@ -105,6 +105,18 @@ try {
     const cache = await caches.open(name);
     return { name, paths: (await cache.keys()).map((r) => new URL(r.url).pathname) };
   });
+
+  // The install event fills the cache in parallel; a fast first read can catch it
+  // midway. Poll briefly for the entries the checks below expect.
+  let shellCached = await readShellCache();
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const warm =
+      shellCached.paths.some((p) => p.endsWith('/theme-init.js')) &&
+      shellCached.paths.some((p) => /\/assets\/SettingsDialog-[^/]+\.js$/.test(p));
+    if (warm) break;
+    await page.waitForTimeout(200);
+    shellCached = await readShellCache();
+  }
   check(
     'App shell precached',
     shellCached.paths.some((p) => p === '/' || p.endsWith('index.html')),
