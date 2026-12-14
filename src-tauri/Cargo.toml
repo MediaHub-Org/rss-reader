@@ -33,7 +33,7 @@ rfd = "0.18"
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 # Article store. Desktop only for now: the web/PWA build keeps IndexedDB.
-rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 sha2 = "0.10"
