@@ -172,11 +172,24 @@ try {
       (await page.locator('.reader-panel').count()) === 0
   );
   check(
-    'Full-screen reader has Back in its bar and a floating previous/next pager',
+    'Full-screen reader has Back in its bar and previous/next on its sides',
     (await page.locator('.detail__bar .reader-nav__exit').count()) === 1 &&
-      (await page.locator('.detail__pager .reader-nav__step--prev').count()) === 1 &&
-      (await page.locator('.detail__pager .reader-nav__step--next').count()) === 1 &&
-      /\d+ \/ \d+/.test((await page.textContent('.reader-pager .reader-nav__position')) || '')
+      (await page.locator('.reader-arrows .reader-nav__step--prev').count()) === 1 &&
+      (await page.locator('.reader-arrows .reader-nav__step--next').count()) === 1 &&
+      (await page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const reader = box('.article-overlay__dialog');
+        const text = box('.article-overlay__dialog .content');
+        const prev = box('.reader-nav__step--prev');
+        const next = box('.reader-nav__step--next');
+        const middle = reader.top + reader.height / 2;
+        return (
+          prev.right <= text.left &&
+          next.left >= text.right &&
+          Math.abs(prev.top + prev.height / 2 - middle) < 4 &&
+          Math.abs(next.top + next.height / 2 - middle) < 4
+        );
+      }))
   );
   await page.waitForTimeout(200);
   const overlayGeometry = await page.evaluate(() => {

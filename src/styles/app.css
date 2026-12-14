@@ -3568,32 +3568,48 @@ body[data-resizing='reader'] iframe {
   background: var(--panel-2);
 }
 
-/* Floating previous/next control, pinned to the bottom right of the reader. */
-.detail__pager {
+/* Previous/next article: one round button on each side of the reader. The row
+   has no height and sticks to the middle of the scroller, so the buttons stay
+   put while the article scrolls under them. */
+.reader-arrows {
   position: sticky;
-  bottom: var(--space-4);
-  align-self: flex-end;
+  top: 50%;
   z-index: var(--z-sticky);
-  margin-top: var(--space-4);
+  flex: 0 0 0;
+  height: 0;
 }
 
-.reader-pager {
+.reader-nav__step {
+  position: absolute;
+  top: 0;
+  translate: 0 -50%;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 0.1875rem;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
   border: 0.0625rem solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--panel);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-sm);
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background var(--transition), color var(--transition);
 }
 
-.reader-nav__position {
-  min-width: 3.5rem;
-  text-align: center;
-  font-size: var(--text-xs);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.reader-nav__step:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.reader-nav__step--prev {
+  left: var(--space-3);
+}
+
+.reader-nav__step--next {
+  right: var(--space-3);
 }
 
 .reader-nav__step:disabled {
@@ -3601,8 +3617,43 @@ body[data-resizing='reader'] iframe {
   cursor: default;
 }
 
-/* The animated page fills the reader so a short article still puts the pager
-   at the bottom; long articles scroll normally. */
+/* The article column always leaves the buttons a gutter of their own. */
+.article-overlay__dialog .reader-page > .detail,
+.reader-panel__scroll > .detail {
+  padding-inline: 4rem;
+}
+
+/* The panel is tight: its toolbar does not give up width to the gutters. */
+.reader-panel__scroll > .detail > .detail__bar {
+  margin-inline: -2.5rem;
+}
+
+/* Narrow windows and phones: slim tabs on the edges, so the text keeps its width. */
+@media (max-width: 45rem) {
+  .reader-nav__step {
+    width: 1.5rem;
+    height: 3rem;
+  }
+
+  .reader-nav__step--prev {
+    left: 0;
+    border-left: 0;
+    border-radius: 0 var(--radius) var(--radius) 0;
+  }
+
+  .reader-nav__step--next {
+    right: 0;
+    border-right: 0;
+    border-radius: var(--radius) 0 0 var(--radius);
+  }
+
+  .article-overlay__dialog .reader-page > .detail,
+  .reader-panel__scroll > .detail {
+    padding-inline: 1.75rem;
+  }
+}
+
+/* The animated page fills the reader; long articles scroll normally. */
 .reader-page {
   min-height: 100%;
   display: flex;
@@ -3639,11 +3690,5 @@ body[data-resizing='reader'] iframe {
 @media (prefers-reduced-motion: reduce) {
   .reader-page[data-enter] {
     animation: none;
-  }
-}
-
-@media (max-width: 720px) {
-  .reader-nav__position {
-    min-width: 2.75rem;
   }
 }

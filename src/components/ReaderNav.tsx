@@ -21,44 +21,40 @@ export function ReaderNav() {
   );
 }
 
-interface ReaderPagerProps {
-  position: number;
-  total: number;
+interface ReaderArrowsProps {
   previous: string | null;
   next: string | null;
   onOpen: (id: string) => void;
 }
 
-/** Previous/next article, floating over the bottom right of the reader. */
-export function ReaderPager({ position, total, previous, next, onOpen }: ReaderPagerProps) {
+/**
+ * Previous/next article, one button on each side of the reader, held at mid
+ * height while the article scrolls. Place it as a direct child of the scroller.
+ */
+export function ReaderArrows({ previous, next, onOpen }: ReaderArrowsProps) {
   return (
-    <div className="reader-pager">
+    <div className="reader-arrows">
       <button
         type="button"
-        className="icon-button reader-nav__step reader-nav__step--prev"
+        className="reader-nav__step reader-nav__step--prev"
         onClick={() => previous && onOpen(previous)}
         disabled={!previous}
         aria-label={t('Previous article')}
         aria-keyshortcuts="ArrowLeft"
         title={t('Previous article')}
       >
-        <Icon name="back" size={16} />
+        <Icon name="back" size={20} />
       </button>
-      {position > 0 && (
-        <span className="reader-nav__position" aria-hidden="true">
-          {position} / {total}
-        </span>
-      )}
       <button
         type="button"
-        className="icon-button reader-nav__step reader-nav__step--next"
+        className="reader-nav__step reader-nav__step--next"
         onClick={() => next && onOpen(next)}
         disabled={!next}
         aria-label={t('Next article')}
         aria-keyshortcuts="ArrowRight"
         title={t('Next article')}
       >
-        <Icon name="chevronRight" size={16} />
+        <Icon name="chevronRight" size={20} />
       </button>
     </div>
   );
