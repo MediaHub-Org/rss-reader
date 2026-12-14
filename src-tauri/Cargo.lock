@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "rss-reader"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "ammonia",
  "chrono",
