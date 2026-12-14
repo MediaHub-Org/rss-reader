@@ -41,7 +41,7 @@ feed-rs = "2"
 ammonia = "4"
 unicode-normalization = "0.1"
 # Manual backup ZIP is written in Rust from a SQLite snapshot.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = [
